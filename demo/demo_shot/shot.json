@@ -1,0 +1,13 @@
+{
+  "name": "demo_twinkle",
+  "audio": "song.mp3",
+  "vocal": "vocal.mp3",
+  "lyrics": "lyrics.txt",
+  "start": "0:01.5",
+  "end": "0:17.5",
+  "mouth": { "x": 600, "y": 770, "scale": 1.0, "anchor": "center" },
+  "output": { "height": 720, "fps": 24, "background": "#000000" },
+  "isolate_vocals": "auto",
+  "head_bob": { "enabled": true, "amount_px": 4, "period_s": 2.5 },
+  "blink": { "enabled": true, "every_s": 4.0, "duration_frames": 3 }
+}

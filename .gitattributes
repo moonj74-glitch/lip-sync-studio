@@ -1,0 +1,4 @@
+*.bat text eol=crlf
+*.mp4 binary
+*.mp3 binary
+*.png binary

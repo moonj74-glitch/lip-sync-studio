@@ -1,0 +1,175 @@
+# Lip Sync Studio
+
+Lip Sync Studio makes singing shots for illustrated music videos, for free, on your own PC.
+
+You give it a picture of a character, nine drawn mouth shapes and the song. It listens to the vocal, works out which mouth shape goes with each moment, and writes an MP4 where the mouth moves in time with the singing. It's the classic cartoon way of doing lip sync. Nothing is uploaded and nothing costs money.
+
+Version 0.1. The cartoon route only for now.
+
+---
+
+## One-time setup (Windows)
+
+You do this once. It takes about 15 minutes.
+
+### 1. Install Python
+
+Open the Start menu, type **Command Prompt**, open it, paste this line and press Enter:
+
+```
+winget install Python.Python.3.12
+```
+
+Or download Python 3.12 from python.org. If you use the python.org installer, **tick "Add python.exe to PATH"** on its first screen.
+
+Use 3.12. The optional vocal separator (step 5) doesn't support the newest Python yet.
+
+### 2. Install FFmpeg (the free video tool)
+
+In Command Prompt, paste this and press Enter:
+
+```
+winget install Gyan.FFmpeg
+```
+
+Close Command Prompt and open a new one afterwards so Windows picks it up.
+
+If winget isn't available, download **ffmpeg-release-essentials.zip** from gyan.dev/ffmpeg/builds and unzip it into the `tools` folder inside Lip Sync Studio.
+
+### 3. Get Rhubarb Lip Sync (the free program that listens to the vocal)
+
+1. Go to github.com/DanielSWolf/rhubarb-lip-sync/releases
+2. Under the newest release, download **Rhubarb-Lip-Sync-1.13.0-Windows.zip** (or the newer Windows zip if there is one).
+3. Unzip it into the `tools` folder inside Lip Sync Studio. Keep the folder it comes in; it needs its `res` folder next to `rhubarb.exe`.
+
+If Windows says the file is unrecognised, click **More info**, then **Run anyway**. Rhubarb is free, open-source software.
+
+### 4. Run install.bat
+
+Double-click **install.bat**. It sets up Lip Sync Studio's own private Python folder (`.venv`) and then checks the helpers. You want to see `[ok]` next to FFmpeg, FFprobe, Rhubarb and Pillow, and "Ready to make shots."
+
+### 5. (Optional) Install the vocal separator
+
+If you'll sometimes have only the full song and no vocal-only track, double-click **install_demucs.bat**. It's a big download (about 1 GB) and runs on any PC, no special graphics card needed.
+
+You can skip this if you always have a vocal track. Rhubarb times the mouth much better from a vocal-only track than from a full band mix, so use one whenever you have it.
+
+---
+
+## Try the demo first
+
+1. Copy the `demo\demo_shot` folder into your work folder:
+   `C:\Users\jason\Dropbox\AAA - Music Videos\CLAUDE WORK\Lip Sync`
+2. Double-click **run_shot.bat**.
+3. It lists the shot folders there. Type `demo_shot` and press Enter.
+4. In under a minute you'll have `demo_shot\output\demo_twinkle_lipsync_720p.mp4`.
+
+`demo\demo_twinkle_lipsync_720p.mp4` is what it should look like.
+
+---
+
+## Making a shot
+
+Make one folder per shot inside the work folder. A shot folder looks like this:
+
+```
+Lip Sync\
+  verse1_closeup\
+    character.png          the character, with the mouth area left blank
+    character_blink.png    optional: same picture with eyes closed
+    mouths\
+      A.png B.png C.png D.png E.png F.png G.png H.png X.png
+    song.mp3               the finished mix (what you'll hear in the video)
+    vocal.wav              optional but best: the vocal-only track
+    lyrics.txt             the words sung in THIS shot
+    shot.json              settings (copy the demo's and edit it)
+```
+
+Then run **run_shot.bat** and type the folder name, or drag the shot folder onto run_shot.bat. For a 1080p video use **run_shot_1080.bat** instead.
+
+The video lands in the shot's `output` folder. A `work` folder holds the in-between files; you can delete it any time.
+
+### The mouth pictures
+
+Hand **MOUTH-SET-SPEC.md** to GPT along with the character. It describes all nine shapes and how to draw them so they match.
+
+### shot.json
+
+Open it with Notepad. Here's the demo's, with what each line means:
+
+```json
+{
+  "name": "demo_twinkle",
+  "audio": "song.mp3",
+  "vocal": "vocal.mp3",
+  "lyrics": "lyrics.txt",
+  "start": "0:01.5",
+  "end": "0:17.5",
+  "mouth": { "x": 600, "y": 770, "scale": 1.0, "anchor": "center" },
+  "output": { "height": 720, "fps": 24, "background": "#000000", "fit": "contain" },
+  "isolate_vocals": "auto",
+  "head_bob": { "enabled": true, "amount_px": 4, "period_s": 2.5 },
+  "blink": { "enabled": true, "every_s": 4.0, "duration_frames": 3 }
+}
+```
+
+| Setting | What it does |
+|---|---|
+| `name` | Used for the video's file name. |
+| `audio` | The song file heard in the video. If you leave it out, a file called `song` (.mp3, .wav, …) is used. |
+| `vocal` | A vocal-only track used just for timing the mouth. Leave it out if you don't have one. |
+| `lyrics` | The words for this shot only. If the shot covers one verse, put just that verse in. Lines like `[Chorus]` are ignored. |
+| `start`, `end` | Where the shot sits in the song: seconds (`83.5`) or minutes:seconds (`1:23.5`). Leave both out to use the whole song. |
+| `mouth.x`, `mouth.y` | The pixel spot on character.png where the **middle of the mouth** goes. To find it, open character.png in Paint, point at the mouth, and read the two numbers in the bottom-left corner. |
+| `mouth.scale` | Makes all the mouths bigger or smaller. `1.0` is the size they were drawn. |
+| `mouth.anchor` | `center` (x,y is the middle of the mouth) or `top-left` (x,y is the mouth picture's top-left corner). |
+| `output.height` | `720` (default) or `1080`. |
+| `output.fps` | Frames per second. 24 is the default. |
+| `output.fit` | `contain` shows the whole picture, with side bars if it isn't 16:9. `cover` fills the frame and trims the edges. |
+| `output.background` | Colour of any side bars. |
+| `isolate_vocals` | `auto`: if there's no vocal track and the separator is installed, use it. `on`: always separate. `off`: never. |
+| `head_bob` | A gentle up-and-down sway. `amount_px` is how far, `period_s` how slow. Set `enabled` to `false` to turn it off. |
+| `blink` | Blinks now and then, if `character_blink.png` is in the folder. |
+
+### When the timing is a little off
+
+After a run, `work\cues.tsv` lists every mouth change (time in seconds, then the shape letter). To fix a spot by hand, copy it into the shot folder, rename it `cues_override.tsv`, edit the times or letters in Notepad, and run the shot again. With that file present, Rhubarb is skipped and your timing is used exactly.
+
+Things that help Rhubarb most:
+- a vocal-only track (or the separator),
+- lyrics that match only the lines sung in the shot,
+- shots of a few phrases rather than a whole song.
+
+---
+
+## If something goes wrong
+
+The window shows a line that starts with **PROBLEM** and says what to fix, for example a missing mouth picture or a typo in shot.json.
+
+- **"Can't find rhubarb"**: Rhubarb isn't in the `tools` folder. Redo step 3.
+- **"Can't find ffmpeg"**: redo step 2, then open a fresh Command Prompt or restart the PC.
+- **"Lip Sync Studio isn't set up yet"**: run install.bat.
+- **If Demucs won't install**: check that Python 3.12 is installed (step 1). You can always skip Demucs and supply a vocal track instead.
+- To see what it can find, double-click install.bat again; it ends with the same check.
+
+---
+
+## What it uses
+
+All free:
+- **Rhubarb Lip Sync** by Daniel S. Wolf (MIT licence): listens to the vocal and picks the mouth shapes.
+- **FFmpeg**: cuts the audio, writes the MP4.
+- **Pillow**: draws the frames.
+- **Demucs** by Meta Research (MIT licence), optional: separates the vocal from the band.
+
+No paid service is ever called.
+
+## For developers
+
+```
+python -m lipsync "path\to\shot folder" [--1080] [--isolate auto|on|off]
+python -m lipsync.check
+python -m unittest discover -s tests -t .
+```
+
+Status, test record and the Later list are in CLAUDE.md.

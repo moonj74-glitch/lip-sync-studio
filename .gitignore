@@ -1,0 +1,13 @@
+# local installs and helper programs (downloaded on each PC, never committed)
+.venv/
+venv/
+tools/*
+!tools/PUT-HELPERS-HERE.txt
+__pycache__/
+*.pyc
+# per-shot scratch and renders
+**/work/
+**/output/
+dist/
+# the demo render is kept, renamed, at demo/
+!demo/demo_twinkle_lipsync_720p.mp4

@@ -1,0 +1,6 @@
+Put the helper programs here.
+
+- Rhubarb Lip Sync: unzip Rhubarb-Lip-Sync-1.13.0-Windows.zip into this folder.
+- FFmpeg (only if you did not install it with winget): unzip the FFmpeg "essentials" zip into this folder.
+
+Lip Sync Studio searches this folder (and the folders inside it) for rhubarb.exe and ffmpeg.exe.
