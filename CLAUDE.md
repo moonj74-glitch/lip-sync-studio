@@ -56,6 +56,12 @@
 - Timing on real songs with a real singer and a band: only tested on a generated eSpeak vocal. Rhubarb on sung (not spoken) vocals can be rougher; `cues_override.tsv` is the fix-up path.
 - Speed on Jason's PC: cloud renders ran ~1 s of video per second of wall time at 720p without Demucs.
 
+## Where the v0.1 files went (2026-12-11)
+
+- Code: this repo, `main`, commit "LSS v0.1".
+- Zip ("LSS v0.1 - Lip Sync Studio.zip") and demo MP4: Duet project files, `lipsync/` folder. Build the zip again any time with `python devtools/build_zip.py`.
+- Dropbox `/AAA - Music Videos/CLAUDE WORK/Lip Sync/`: folder made, mouth-set spec saved there as "LSS SPECv1 - Mouth Set Spec.md". The zip and MP4 could not go there from the cloud session (the Dropbox connector there only writes text files); copy them in by hand or from a PC session.
+
 ## How to test
 ```
 python -m unittest discover -s tests -t .     # needs ffmpeg/ffprobe on PATH or in tools/; Rhubarb tests skip if absent
