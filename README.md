@@ -4,7 +4,14 @@ Lip Sync Studio makes singing shots for illustrated music videos, for free, on y
 
 You give it a picture of a character, nine drawn mouth shapes and the song. It listens to the vocal, works out which mouth shape goes with each moment, and writes an MP4 where the mouth moves in time with the singing. It's the classic cartoon way of doing lip sync. Nothing is uploaded and nothing costs money.
 
-Version 0.1. The cartoon route only for now.
+Version 0.2. The cartoon route only for now.
+
+**New in 0.2**
+- **Singing fixes.** Rhubarb was made for speech. On songs it often shuts the mouth during held notes, misses most lip closures on M, B and P, and flickers. Lip Sync Studio now keeps the mouth open while the voice is sounding, finds the dips in the voice where the lips probably close, and removes one-frame flicker. See "Singing settings" below.
+- **Mouth sets from nine pictures** (`cut_mouths.bat`). If GPT or Muse gives you the same picture nine times with a different mouth, it cuts the mouths out for you and writes shot.json.
+- **Preview page.** Every run writes `work\preview.html`. Open it in your browser to watch the mouth against the sound, fix any change with a click, and save your fixes.
+- **Picture-only videos** for laying over the album audio in your editor, and **shot windows in video frames** (as the shot lists give them).
+- **All shots at once** (`run_all_shots.bat`).
 
 ---
 
@@ -87,11 +94,29 @@ Lip Sync\
 
 Then run **run_shot.bat** and type the folder name, or drag the shot folder onto run_shot.bat. For a 1080p video use **run_shot_1080.bat** instead.
 
-The video lands in the shot's `output` folder. A `work` folder holds the in-between files; you can delete it any time.
+The video lands in the shot's `output` folder. A `work` folder holds the in-between files; you can delete it any time. Two of them are worth a look:
+- `work\checks.txt`: what the singing fixes did, and a list of the dips in the voice (likely M, B or P closures, or breaths) with their times and frame numbers.
+- `work\preview.html`: the preview page (see "Fixing the timing" below).
+
+To make every shot in the work folder in one go, double-click **run_all_shots.bat** (or drag a song's folder of shot folders onto it). Shots that are already made, with nothing changed since, are skipped. At the end it lists which shots finished and which need attention.
 
 ### The mouth pictures
 
 Hand **MOUTH-SET-SPEC.md** to GPT along with the character. It describes all nine shapes and how to draw them so they match.
+
+**Or let Lip Sync Studio cut them for you.** Ask the image tool for nine copies of the same picture that differ only in the mouth: rest (X) and A to H. Name them so each ends in its letter, for example `Guitar X.png`, `Guitar A.png` … `Guitar H.png`, and put them in one folder. Then double-click **cut_mouths.bat**, drag that folder in, and type a name for the new shot. It:
+- finds where the nine pictures differ,
+- cuts that patch out of each one as `mouths\A.png` … `X.png`, with soft edges,
+- saves the X picture as `character.png` and writes the mouth's centre point into a new `shot.json`,
+- saves `mouth_sheet.png`, all nine mouths side by side, so you can check them.
+
+Because each mouth is cut from its own picture, the brushwork matches exactly. Image tools sometimes change other parts of the picture too; it tells you when that happened, and only the mouth area is used. If it picks the wrong area, give the area yourself from Command Prompt in the Lip Sync Studio folder:
+
+```
+.venv\Scripts\python -m lipsync.cutmouths "folder with the nine pictures" "new shot folder" --box 700,420,180,120
+```
+
+(`--box` is x, y, width, height on the pictures.)
 
 ### shot.json
 
@@ -130,10 +155,38 @@ Open it with Notepad. Here's the demo's, with what each line means:
 | `isolate_vocals` | `auto`: if there's no vocal track and the separator is installed, use it. `on`: always separate. `off`: never. |
 | `head_bob` | A gentle up-and-down sway. `amount_px` is how far, `period_s` how slow. Set `enabled` to `false` to turn it off. |
 | `blink` | Blinks now and then, if `character_blink.png` is in the folder. |
+| `start_frame`, `end_frame` | The shot's window in video frames instead of times, as shot lists give it: `"start_frame": 2183, "end_frame": 2367` means frames 2183 up to (not including) 2367, at `output.fps`. Use these or `start`/`end`, not both. |
+| `output.audio` | `true` (default) puts the song in the MP4. `false` makes a picture-only MP4 (its name ends in `_silent`) for laying over the untouched album audio in your editor. |
+| `singing` | The singing fixes; see below. |
 
-### When the timing is a little off
+### Singing settings
 
-After a run, `work\cues.tsv` lists every mouth change (time in seconds, then the shape letter). To fix a spot by hand, copy it into the shot folder, rename it `cues_override.tsv`, edit the times or letters in Notepad, and run the shot again. With that file present, Rhubarb is skipped and your timing is used exactly.
+```json
+"singing": { "closures": "suggest", "fill_voiced_rests": true, "min_hold_frames": 2 }
+```
+
+| Setting | What it does |
+|---|---|
+| `fill_voiced_rests` | `true` (default): where the voice is sounding but Rhubarb put the mouth at rest, keep it open on the vowel before. A shot that starts in the middle of a held note starts with the mouth open. |
+| `closures` | `suggest` (default): list the dips in the voice in `work\checks.txt` and mark them on the preview page, but don't change the mouth. `auto`: close the lips (shape A) at the short, sharp dips, up to the number of M, B and P sounds in lyrics.txt. `off`: don't look for dips. |
+| `min_hold_frames` | A mouth shape shown for fewer frames than this is merged into the one before, which removes flicker. Closed lips are never removed. `2` (default); `1` turns it off. |
+| `dip_db` | How sharp a dip must be to count, in decibels. `9` (default). |
+
+The level checks need a vocal-only track (the `vocal` file, or Demucs). With only the full mix, the flicker removal still runs and the rest is skipped.
+
+The dips are machine guesses. Short dips, or dips where the voice keeps humming, are marked `closure?`; longer drops into silence are marked `gap/breath?` and are never closed automatically. Listen to the shot before you trust them.
+
+### Fixing the timing
+
+After a run, open `work\preview.html` (double-click it; it opens in your web browser, nothing is uploaded).
+
+- **Space** plays and pauses; **Half speed** helps you hear consonants.
+- The timeline shows every mouth change as a coloured block, with its letter. Orange marks above it are dips in the voice (likely M, B or P, or a breath); green marks already have the lips closed.
+- Click the timeline to jump there. Click a block to pick it, then press a letter key (A–H or X) or click a letter button to change it.
+- **Add a change at the playhead**, **Delete picked change**, and **Move picked 1 frame earlier/later** do what they say.
+- **Save cues_override.tsv** downloads your timing. Move that file from your Downloads folder into the shot folder (next to shot.json) and run the shot again. With `cues_override.tsv` there, Rhubarb and the singing fixes are skipped and your timing is used exactly.
+
+You can also edit the timing as text: `work\cues_final.tsv` is the timing the video used (time in seconds, then the letter). Copy it into the shot folder as `cues_override.tsv` and edit it in Notepad.
 
 Things that help Rhubarb most:
 - a vocal-only track (or the separator),
@@ -168,6 +221,8 @@ No paid service is ever called.
 
 ```
 python -m lipsync "path\to\shot folder" [--1080] [--isolate auto|on|off]
+python -m lipsync --all "path\to\folder of shots" [--redo] [--1080]
+python -m lipsync.cutmouths "folder with nine pictures" "new shot folder" [--box x,y,w,h] [--force]
 python -m lipsync.check
 python -m unittest discover -s tests -t .
 ```

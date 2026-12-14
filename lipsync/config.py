@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import MOUTH_SHAPES
+from .singing import SingingSettings
 
 AUDIO_EXTS = (".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".aiff", ".aif")
 
@@ -66,6 +67,8 @@ class Shot:
     blink_every: float
     blink_frames: int
     output: Path
+    audio_out: bool = True
+    singing: SingingSettings = field(default_factory=SingingSettings)
     warnings: list[str] = field(default_factory=list)
 
     @property
@@ -145,8 +148,29 @@ def load_shot(folder: str | Path, height_override: int | None = None) -> Shot:
         warnings.append("No lyrics.txt: Rhubarb will guess the words, so the mouth timing will be rougher.")
     cues_override = _find(folder, cfg.get("cues_override"), "cues_override", (".tsv", ".json", ".txt"))
 
+    out = cfg.get("output", {})
+    fps = int(out.get("fps", 24))
+    if fps <= 0:
+        raise ShotError('output "fps" must be more than 0')
+
     start = parse_time(cfg.get("start"), "start") or 0.0
     end = parse_time(cfg.get("end"), "end")
+    # Shot lists often give windows as video frames, e.g. [2183, 2367): first frame in, first frame out.
+    for key in ("start_frame", "end_frame"):
+        if key in cfg:
+            other = "start" if key == "start_frame" else "end"
+            if cfg.get(other) not in (None, ""):
+                raise ShotError(f'shot.json has both "{other}" and "{key}"; keep one of them')
+            try:
+                fr = int(cfg[key])
+            except (TypeError, ValueError) as exc:
+                raise ShotError(f'"{key}" should be a whole frame number, like 2183') from exc
+            if fr < 0:
+                raise ShotError(f'"{key}" can\'t be negative')
+            if key == "start_frame":
+                start = fr / fps
+            else:
+                end = fr / fps
     if end is not None and end <= start:
         raise ShotError(f"end ({end}s) must be later than start ({start}s)")
 
@@ -157,11 +181,10 @@ def load_shot(folder: str | Path, height_override: int | None = None) -> Shot:
     if anchor not in ("center", "top-left"):
         raise ShotError('mouth "anchor" must be "center" or "top-left"')
 
-    out = cfg.get("output", {})
     height = int(height_override or out.get("height", 720))
     if height not in (720, 1080):
         warnings.append(f"Output height {height} isn't 720 or 1080; using it anyway.")
-    fps = int(out.get("fps", 24))
+    audio_out = bool(out.get("audio", True))
     fit = str(out.get("fit", "contain")).lower()
     if fit not in ("contain", "cover"):
         raise ShotError('output "fit" must be "contain" (show the whole picture) or "cover" (fill the frame)')
@@ -172,9 +195,20 @@ def load_shot(folder: str | Path, height_override: int | None = None) -> Shot:
     if isolate not in ("auto", "on", "off"):
         raise ShotError('"isolate_vocals" must be "auto", "on" or "off"')
 
+    sing = cfg.get("singing", {})
+    if not isinstance(sing, dict):
+        raise ShotError('"singing" should look like {"closures": "suggest", "fill_voiced_rests": true}')
+    closures = str(sing.get("closures", "suggest")).lower()
+    if closures not in ("suggest", "auto", "off"):
+        raise ShotError('singing "closures" must be "suggest", "auto" or "off"')
+    singing = SingingSettings(fill_voiced_rests=bool(sing.get("fill_voiced_rests", True)), closures=closures,
+                              min_hold_frames=max(1, int(sing.get("min_hold_frames", 2))),
+                              dip_db=float(sing.get("dip_db", 9.0)))
+
     name = cfg.get("name") or folder.name
     out_dir = folder / "output"
-    output = out_dir / f"{name}_lipsync_{height}p.mp4"
+    suffix = "" if audio_out else "_silent"
+    output = out_dir / f"{name}_lipsync_{height}p{suffix}.mp4"
 
     return Shot(
         folder=folder, character=character, character_blink=blink, mouths=mouths,
@@ -189,5 +223,5 @@ def load_shot(folder: str | Path, height_override: int | None = None) -> Shot:
         blink_enabled=bool(blink_cfg.get("enabled", True)) and blink is not None,
         blink_every=float(blink_cfg.get("every_s", 4.0)),
         blink_frames=int(blink_cfg.get("duration_frames", 3)),
-        output=output, warnings=warnings,
+        output=output, audio_out=audio_out, singing=singing, warnings=warnings,
     )

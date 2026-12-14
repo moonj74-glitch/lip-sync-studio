@@ -9,9 +9,9 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import __version__, audio, tools
+from . import __version__, audio, preview, singing, tools
 from .config import Shot, load_shot
-from .cues import load_cues, shapes_per_frame, write_tsv
+from .cues import frames_to_cues, load_cues, shapes_per_frame, write_tsv
 from .render import FrameMaker, blink_schedule, encode
 
 _ASCII_FIXES = {"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": " - ",
@@ -60,6 +60,7 @@ def make_shot(folder: str | Path, height: int | None = None, isolate: str | None
     mix_cut = audio.cut_segment(shot.audio, work / "mix_cut.wav", shot.start, duration)
 
     cues_file = work / "cues.tsv"
+    vocal_for_levels: Path | None = None
     if shot.cues_override is not None:
         log(f"Using your hand-made mouth timing from {shot.cues_override.name} (Rhubarb skipped).")
         cues = load_cues(shot.cues_override)
@@ -81,13 +82,35 @@ def make_shot(folder: str | Path, height: int | None = None, isolate: str | None
             else:
                 vocal_cut = stem
         vocal16 = audio.to_mono16k(vocal_cut, work / "vocal_16k.wav")
+        if vocal_cut is not mix_cut:
+            vocal_for_levels = vocal16
         lyrics = clean_lyrics(shot.lyrics, work / "lyrics_clean.txt") if shot.lyrics else None
         log("Listening to the vocal with Rhubarb...")
         cues = audio.run_rhubarb(vocal16, cues_file, lyrics, shot.recognizer)
     write_tsv(cues, cues_file)
-    log(f"{len(cues)} mouth changes found (saved in work\\cues.tsv; copy it to cues_override.tsv to hand-edit).")
+    hand_timed = shot.cues_override is not None
+    if not hand_timed:
+        log(f"{len(cues)} mouth changes from Rhubarb (saved in work\\cues.tsv).")
 
     shapes = shapes_per_frame(cues, n_frames, shot.fps)
+
+    # Singing fixes: keep held notes open, find likely lip closures, remove flicker.
+    if hand_timed and shot.vocal is not None:
+        vocal_for_levels = audio.to_mono16k(
+            audio.cut_segment(shot.vocal, work / "vocal_cut.wav", shot.start, duration), work / "vocal_16k.wav")
+    levels = None
+    if vocal_for_levels is not None:
+        samples, rate = singing.read_wav_mono(vocal_for_levels)
+        levels = singing.frame_levels(samples, rate, shot.fps, n_frames)
+    lyrics_text = shot.lyrics.read_text(encoding="utf-8-sig", errors="replace") if shot.lyrics else None
+    shapes, report = singing.apply(shapes, shot.fps, shot.singing, levels, lyrics_text, hand_timed)
+    for line in report.summary_lines():
+        log(line)
+    report.write(work / "checks.txt", shot.folder.name, round(shot.start * shot.fps))
+    final_cues = frames_to_cues(shapes, shot.fps)
+    write_tsv(final_cues, work / "cues_final.tsv", decimals=3)
+    log("The mouth timing used is in work\\cues_final.tsv. To hand-fix it, open work\\preview.html, "
+        "or copy cues_final.tsv into the shot folder as cues_override.tsv and edit it.")
 
     # 1080p: draw straight at 1080 when the art is big enough, otherwise draw at 720 and let FFmpeg upscale.
     with Image.open(shot.character) as im:
@@ -103,7 +126,14 @@ def make_shot(folder: str | Path, height: int | None = None, isolate: str | None
                        fit=shot.fit, warn=lambda m: log("Note: " + m))
     blinks = blink_schedule(n_frames, shot.fps, shot.blink_every, shot.blink_frames) if shot.blink_enabled else None
     log("Drawing frames and writing the video...")
-    encode(maker, shapes, shot.fps, mix_cut, duration, shot.output, blinks, upscale, log=log)
+    try:
+        preview.write(shot, final_cues, report, duration, work / "preview.html", mix_cut)
+    except OSError as exc:  # the preview is a convenience; never stop a render for it
+        log(f"Note: couldn't write the preview page ({exc}).")
+    if not shot.audio_out:
+        log("Picture only (output \"audio\": false): lay it over the album audio in your editor.")
+    encode(maker, shapes, shot.fps, mix_cut if shot.audio_out else None, duration, shot.output, blinks,
+           upscale, log=log)
     log(f"Done in {time.time() - t0:.0f}s: {shot.output}")
     return shot.output
 
