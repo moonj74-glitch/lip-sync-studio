@@ -143,11 +143,15 @@ def encode(maker: FrameMaker, shapes: list[str], fps: int, audio_wav: Path, dura
            log=print) -> Path:
     """Pipe frames into FFmpeg and mux the shot's audio. Video and audio are both cut to `duration`."""
     L = maker.layout
+    # Item 4(d) no-overwrite guard — Vibe Computer Code, 2026-12-18.
+    if output.exists():
+        raise ValueError(f"Refusing to overwrite existing video: {output}\n"
+                         "Move it aside or delete it by hand, then run again.")
     output.parent.mkdir(parents=True, exist_ok=True)
     vf = []
     if upscale_to:
         vf = ["-vf", f"scale={even(upscale_to * 16 / 9)}:{even(upscale_to)}:flags=lanczos"]
-    cmd = [tools.ffmpeg(), "-y", "-v", "error",
+    cmd = [tools.ffmpeg(), "-n", "-v", "error",
            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{L.width}x{L.height}", "-r", str(fps), "-i", "pipe:0",
            "-i", str(audio_wav),
            "-map", "0:v:0", "-map", "1:a:0", *vf,

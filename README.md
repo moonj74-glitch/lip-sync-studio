@@ -87,7 +87,7 @@ Lip Sync\
 
 Then run **run_shot.bat** and type the folder name, or drag the shot folder onto run_shot.bat. For a 1080p video use **run_shot_1080.bat** instead.
 
-The video lands in the shot's `output` folder. A `work` folder holds the in-between files; you can delete it any time.
+The video lands in the shot's `output` folder. A `work` folder holds the in-between files. To protect originals, this version refuses to reuse an existing `work` or `output` folder and uses exclusive/no-overwrite writes for cues, audio, Demucs output, and video. Move old results aside manually before a deliberate rerun; the queue consumer never deletes them.
 
 ### The mouth pictures
 
@@ -142,6 +142,26 @@ Things that help Rhubarb most:
 
 ---
 
+## Pipeline queue (item 4d)
+
+`pipeline-bridges` can cut an approved `.lrc` plus song/vocal stem into per-line shot folders and write an `aaa-lipsync-queue-v1` `queue.json`. Validate that queue without rendering:
+
+```
+python -m lipsync.queue "path\to\Lip Sync Tests 1\queue.json" --dry-run
+```
+
+Dry-run prints exactly one JSON object, creates nothing, verifies every source/entry hash and native `shot.json`, and reports `runtime_ready` plus missing Pillow/FFmpeg/FFprobe/Rhubarb prerequisites. It refuses unexpected files, unsafe links/paths, changed hashes, invalid lyrics/WAVs, and pre-existing `work`, `output`, or result files.
+
+An actual local test render requires a separate explicit flag:
+
+```
+python -m lipsync.queue "path\to\Lip Sync Tests 1\queue.json" --approve-test
+```
+
+That flag is not standing approval. Rendering is fixed at the queue's validated 720p settings. Rendering is sequential, stops on the first failure, never retries or deletes, re-verifies each entry's hashes and exact file set immediately before rendering (including refusal of a newly appeared `cues_override.tsv`), and exclusively creates `result-manifest.json`. Partial output is preserved for manual recovery. Completed entries remain `TEST_ONLY__NOT_APPROVED`.
+
+Native video duration is quantized to `round(local_end * fps) / fps`. The reports call these `expected_frames`/`expected_seconds`; they are not measured output durations. Rounding up can add up to half a frame of tail silence. Real rendering on Jason's material remains **DO NOT KNOW / NOT RUN** until the prerequisites and a separately approved real test exist.
+
 ## If something goes wrong
 
 The window shows a line that starts with **PROBLEM** and says what to fix, for example a missing mouth picture or a typo in shot.json.
@@ -168,8 +188,14 @@ No paid service is ever called.
 
 ```
 python -m lipsync "path\to\shot folder" [--1080] [--isolate auto|on|off]
+python -m lipsync.queue "path\to\queue.json" --dry-run
+python -m lipsync.queue "path\to\queue.json" --approve-test
 python -m lipsync.check
 python -m unittest discover -s tests -t .
 ```
 
+Synthetic verification on 2026-12-18: **67 tests passed, 3 skipped** in the preserved scratch venv (2 Rhubarb-dependent and 1 Windows-privilege symlink fixture). The queue/guard modules also ran under global Python without Pillow: **35 tests passed, 3 skipped**. No real song, real render, Rhubarb, API, or spend was used. A parent cutter queue also passed native dry-run validation with an unchanged tree.
+
 Status, test record and the Later list are in CLAUDE.md.
+
+— Vibe Computer Code

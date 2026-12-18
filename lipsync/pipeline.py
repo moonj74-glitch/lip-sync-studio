@@ -10,7 +10,7 @@ from pathlib import Path
 from PIL import Image
 
 from . import __version__, audio, tools
-from .config import Shot, load_shot
+from .config import Shot, ShotError, load_shot
 from .cues import load_cues, shapes_per_frame, write_tsv
 from .render import FrameMaker, blink_schedule, encode
 
@@ -43,8 +43,20 @@ def make_shot(folder: str | Path, height: int | None = None, isolate: str | None
     log(f"Lip Sync Studio {__version__} — shot: {shot.folder.name}")
     for w in shot.warnings:
         log("Note: " + w)
+    # Item 4(d) no-overwrite guard — Vibe Computer Code, 2026-12-18:
+    # refuse pre-existing work/output targets instead of reusing or overwriting them.
     work = shot.work_dir
-    work.mkdir(parents=True, exist_ok=True)
+    if work.exists():
+        raise ShotError(f"Work folder already exists: {work}\n"
+                        "Refusing to overwrite it. Move it aside or delete it by hand, then run again.")
+    if shot.output.exists():
+        raise ShotError(f"Output video already exists: {shot.output}\n"
+                        "Refusing to overwrite it. Move it aside or delete it by hand, then run again.")
+    if shot.output.parent.exists():
+        raise ShotError(f"Output folder already exists: {shot.output.parent}\n"
+                        "Refusing to overwrite it. Move it aside or delete it by hand, then run again.")
+    # Exclusive create: even if the checks above raced, never merge into an existing work folder.
+    work.mkdir(parents=True, exist_ok=False)
 
     song_len = tools.probe_duration(shot.audio)
     end = shot.end if shot.end is not None else song_len
@@ -63,6 +75,8 @@ def make_shot(folder: str | Path, height: int | None = None, isolate: str | None
     if shot.cues_override is not None:
         log(f"Using your hand-made mouth timing from {shot.cues_override.name} (Rhubarb skipped).")
         cues = load_cues(shot.cues_override)
+        # Exclusive create in the fresh work folder; this is never Rhubarb's own output.
+        write_tsv(cues, cues_file)
     else:
         if shot.vocal is not None:
             log(f"Using the vocal track {shot.vocal.name} for mouth timing.")
@@ -84,7 +98,8 @@ def make_shot(folder: str | Path, height: int | None = None, isolate: str | None
         lyrics = clean_lyrics(shot.lyrics, work / "lyrics_clean.txt") if shot.lyrics else None
         log("Listening to the vocal with Rhubarb...")
         cues = audio.run_rhubarb(vocal16, cues_file, lyrics, shot.recognizer)
-    write_tsv(cues, cues_file)
+        # Item 4(d) guard — Vibe Computer Code, 2026-12-18: Rhubarb wrote cues_file
+        # itself; never rewrite its output.
     log(f"{len(cues)} mouth changes found (saved in work\\cues.tsv; copy it to cues_override.tsv to hand-edit).")
 
     shapes = shapes_per_frame(cues, n_frames, shot.fps)

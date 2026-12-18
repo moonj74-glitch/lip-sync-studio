@@ -103,4 +103,9 @@ def shapes_per_frame(cues: list[Cue], n_frames: int, fps: float) -> list[str]:
 
 
 def write_tsv(cues: list[Cue], path: str | Path) -> None:
-    Path(path).write_text("".join(f"{c.start:.2f}\t{c.shape}\n" for c in cues), encoding="utf-8")
+    """Item 4(d) guard — Vibe Computer Code, 2026-12-18: exclusive create, never overwrite."""
+    path = Path(path)
+    if path.exists():
+        raise ValueError(f"Refusing to overwrite existing cues file: {path}")
+    with open(path, "x", encoding="utf-8") as f:
+        f.write("".join(f"{c.start:.2f}\t{c.shape}\n" for c in cues))
