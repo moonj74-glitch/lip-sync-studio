@@ -1,6 +1,6 @@
 """Builds the deliverable zip and checks it holds only what's needed to run.
 
-python devtools/build_zip.py            -> dist/LSS v0.1 - Lip Sync Studio.zip
+python devtools/build_zip.py            -> dist/LSS v<version> - Lip Sync Studio.zip
 """
 
 from __future__ import annotations
@@ -16,7 +16,8 @@ from lipsync import __version__  # noqa: E402
 TOP = "Lip Sync Studio"
 INCLUDE = [
     "README.md", "MOUTH-SET-SPEC.md", "requirements.txt",
-    "run_shot.bat", "run_shot_1080.bat", "install.bat", "install_demucs.bat",
+    "run_shot.bat", "run_shot_1080.bat", "run_all_shots.bat", "cut_mouths.bat",
+    "install.bat", "install_demucs.bat",
     "tools/PUT-HELPERS-HERE.txt",
     "demo/demo_twinkle_lipsync_720p.mp4", "demo/demo_mouth_sheet.png",
 ]

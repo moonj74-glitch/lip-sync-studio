@@ -111,11 +111,13 @@ def _normalise(cues: list[Cue]) -> list[Cue]:
     return out
 
 
-def shapes_per_frame(cues: list[Cue], n_frames: int, fps: float) -> list[str]:
+def shapes_per_frame(cues: list[Cue], n_frames: int, fps: float, keep_closures: bool = True) -> list[str]:
     """One mouth shape for each video frame.
 
     A cue starting at time t takes effect on the frame nearest to t, so no mouth
-    change is ever more than half a frame early or late.
+    change is ever more than half a frame early or late. With keep_closures,
+    a closed-lips (A) cue too short to own a frame still gets the frame it
+    starts on.
     """
     if n_frames <= 0:
         return []
@@ -126,6 +128,15 @@ def shapes_per_frame(cues: list[Cue], n_frames: int, fps: float) -> list[str]:
         b = starts[i + 1] if i + 1 < len(cues) else n_frames
         for f in range(a, b):
             frames[f] = cue.shape
+    if keep_closures:
+        # A closed-lips cue shorter than half a frame would vanish under the
+        # nearest-frame rule. Lips that never close read as wrong on M, B and P,
+        # so give such a closure the one frame it starts on.
+        for i, cue in enumerate(cues):
+            a = starts[i]
+            b = starts[i + 1] if i + 1 < len(cues) else n_frames
+            if cue.shape == "A" and a == b and a < n_frames:
+                frames[a] = "A"
     return frames
 
 
@@ -186,6 +197,15 @@ def write_editable(cues: list[Cue], path: str | Path, song_sha256: str, start: f
     with open(path, "x", encoding="utf-8") as f:
         f.write(identity_header(song_sha256, start))
         f.write("".join(f"{_time_text(c.start)}\t{c.shape}\n" for c in cues))
+
+
+def frames_to_cues(frames: list[str], fps: float) -> list[Cue]:
+    """The cues that reproduce these per-frame shapes exactly (for saving and hand-editing)."""
+    out: list[Cue] = []
+    for f, shape in enumerate(frames):
+        if not out or out[-1].shape != shape:
+            out.append(Cue(round(f / fps, 4), shape))
+    return out or [Cue(0.0, "X")]
 
 
 def write_tsv(cues: list[Cue], path: str | Path) -> None:

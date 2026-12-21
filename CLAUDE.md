@@ -1,12 +1,12 @@
 # Lip Sync Studio — status (source of truth)
 
-**Version:** 0.1.0 (LSS v0.1), 2026-12-11
+**Version:** 0.2.0 (LSS v0.2), 2026-12-14 (branch `claude/lss-v0.2`, not merged; v0.1 is on `main`)
 **Owner:** Jason (moonj74-glitch). Built by Claude Code from GPT's "LSS v0.1" starting prompt.
 **Purpose:** free, local cartoon lip sync for Jason's illustrated music videos, replacing paid lip-sync services. Character still + nine drawn mouths + song → MP4 with the mouth moving to the vocal. No paid APIs, no GPU.
 
 ## Rules for anyone working here (Claude, Claude Code, GPT, Vibe)
 - Never call Kling, Dreamina, Hedra or any other paid service. Free tools only.
-- Cartoon mouth-swap route only until Jason picks something from the Later list.
+- Cartoon mouth-swap route only until Jason picks something from the Later list (the realistic-face route needs his pick).
 - Jason runs this on Windows. Nothing here may take over his desktop; tests are headless.
 - Keep this file current: version, what's built, what's tested and how, what wasn't verified, Later list.
 - Deliverable zip = only code, .bat files, README, mouth-set spec, tools note, demo. Build it with `python devtools/build_zip.py`, which also checks it.
@@ -25,7 +25,21 @@
 | Non-programmer README; GPT mouth-set spec (LSS SPECv1) | `README.md`, `MOUTH-SET-SPEC.md` |
 | Demo: placeholder singer art + generated vocal ("Twinkle, Twinkle, Little Star", Jane Taylor 1806, public domain, sung by eSpeak NG) and its rendered MP4 | `demo/`, made by `devtools/make_demo_art.py`, `devtools/make_demo_audio.py` |
 
+## Added in v0.2 (2026-12-14, Claude Code cloud thread)
+Driven by real shot work in Dropbox: BOC 36 (Rhubarb gave few closures on sung vocals, labelled held notes as rest, shots start mid-note), SPK 7 (mouth sets arrive as nine full Muse edits; picture-only 1080p output wanted; windows given as frames), and the many "Lip Sync Studio Shots" lists across songs.
+
+| Piece | File |
+|---|---|
+| Singing fixes on the per-frame shapes: per-frame vocal loudness, voiced detection, keep the mouth open on voiced rest frames (start mid-note opens on the next vowel), find dips in the voice and class them `closure?` (≤2 frames or still humming) vs `gap/breath?` (longer drop to silence), close the lips at closure dips (`closures: auto`, capped at lyric M/B/P count minus Rhubarb's), flicker removal (`min_hold_frames`, never removes A), lyric M/B/P estimate, `work\checks.txt` report | `lipsync/singing.py` |
+| Closure guarantee: an A cue too short to own a frame still gets its start frame (`shapes_per_frame(keep_closures=True)`); `frames_to_cues` for saving the final timing (`work\cues_final.tsv`) | `lipsync/cues.py` |
+| Mouth-set cutter: nine full pictures (names ending X, A–H) → voting diff (blocks most pictures change win; stray one-picture changes flagged), feathered crops, character.png = X picture, shot.json with mouth centre, `mouth_sheet.png`; `--box`, `--force` | `lipsync/cutmouths.py`, `cut_mouths.bat` |
+| Preview page `work\preview.html` (single file, relative links to the shot's art and `work\mix_cut.wav`; timeline, dip marks, click/keys to change, add/delete/nudge, save cues_override.tsv). Logic between `LOGIC-START`/`LOGIC-END` is DOM-free for tests | `lipsync/preview.py` |
+| Batch: `--all <folder>` finds shot folders one or two levels down, skips up-to-date shots (`--redo`), keeps going past failures, summary, exit 1 if any failed | `lipsync/batch.py`, `run_all_shots.bat` |
+| shot.json: `start_frame`/`end_frame` (end exclusive, at output fps), `output.audio: false` (picture-only MP4, name ends `_silent`), `singing` block | `lipsync/config.py`, `lipsync/render.py` |
+
 ### Defaults chosen without asking Jason (change any time)
+- v0.2: `singing.closures` = `suggest` (report + preview marks only; dips are guesses until heard), `fill_voiced_rests` = true, `min_hold_frames` = 2, `dip_db` = 9. Hand timing (cues_override) is never changed by the singing fixes.
+- v0.2: voiced = within 30 dB of the shot's loudest frame and above -45 dBFS; silent dip bottom = below -60 dBFS.
 - 24 fps, 720p, 16:9 frame; `fit: contain` (whole picture, side bars) for non-16:9 art.
 - 1080p: drawn natively when character.png is ≥ 1080 px tall, else drawn at 720p and FFmpeg-upscaled (lanczos).
 - Head bob on, 4 px, 2.5 s (demo) / 2 s (default) period; blink ~every 4 s for 3 frames, only if `character_blink.png` exists.
@@ -48,6 +62,14 @@
 - **Windows flow emulated:** deliverable zip extracted into a path with spaces (`.../Users/jason/Desktop/Lip Sync Studio`), fresh venv with only `requirements.txt` (the install.bat step), Rhubarb and FFmpeg placed in nested `tools\` folders as Windows "Extract All" does, PATH emptied to the venv only, shots placed under `.../Dropbox/AAA - Music Videos/CLAUDE WORK/Lip Sync/`. Ran exactly what run_shot.bat runs (`python -m lipsync "<shot>"`, cwd = app folder): demo shot with a quoted dragged path (720p OK), a full-mix-only shot at 1080p without Demucs (fell back with a note, 1920x1080 OK), `--isolate on` without Demucs (clear PROBLEM, exit 2), missing folder (clear PROBLEM, exit 2). `lipsync.check` found everything in `tools\`.
 - Zip check (`devtools/build_zip.py`): 35 files, 1.6 MB, no caches/venvs/work/output/tests/devtools.
 
+## Tested v0.2 (2026-12-14, Linux cloud container, Python 3.13, FFmpeg 6.1, Rhubarb 1.13.0 Linux, Node 22)
+`python -m unittest discover -s tests -t .` → 58 tests, all pass (~31 s). New:
+- Singing (`tests/test_singing.py`, 14): voiced/silent frames on a synthetic tone; dips found at 1- and 2-frame drops, a 0.4 s silent gap classed as gap; no dips in steady singing; lyric M/B/P counts (doubles, silent letters, mp/mb); voiced-rest fill incl. start mid-note; closures shortest-first, limit, long silent gaps never closed, no doubling; flicker removal keeps A; 10 ms closure cue keeps its frame; frames→cues round trip; suggest vs auto vs hand-timed vs no vocal track.
+- Tools (`tests/test_v02_tools.py`, 12): frame window → exact 48-frame picture-only MP4 with no audio stream; frames+seconds refused; bad singing setting refused; batch over 3 shots (one broken, one nested) → 2 made, summary, exit 1, second run skips, an edit re-runs; empty folder; cutter finds the mouth among 400 stray pixel changes per picture, every mouth pasted on character.png rebuilds its picture inside the patch, cut folder renders; a stray one-picture change is flagged and not cut; manual box; refuses to overwrite; missing letter named; preview links resolve, Node runs the page logic, saved timing → cues_override → identical frames.
+- Real Rhubarb on the demo: 57 cues; 10 voiced-rest frames opened, 7 flicker blips removed, 14 dips (4 closure-like); with `closures: auto` one closure added (lyrics estimate 3, Rhubarb 2, video 3). Demo MP4 re-rendered with v0.2 (`demo/demo_twinkle_lipsync_720p.mp4`, 384 frames).
+- Cutter on 1664x936 pictures with noise on every pixel (σ 6): correct 124x76 patch, no warnings, 1.1 s.
+- Preview page driven in jsdom (`devtools/check_preview.js`, needs `npm install jsdom`): timeline blocks and dip marks drawn, A button and D key change the picked block, add/delete, saved file equals the text box. No real browser was available in the container (Playwright's browser download is blocked), so drawing on the canvas and audio playback were not seen.
+
 ## Not verified
 - **The .bat files were not executed.** Wine could not start in the cloud container (crashed on launch), and there's no other cmd.exe there. Their logic (prompt, quote stripping, name lookup in the work folder, `--1080` pass-through, venv check, pause) was reviewed by hand only.
 - **Rhubarb's Windows build (rhubarb.exe)** was not run; only the Linux build of the same version.
@@ -55,6 +77,7 @@
 - winget package names (`Python.Python.3.12`, `Gyan.FFmpeg`) not run.
 - Timing on real songs with a real singer and a band: only tested on a generated eSpeak vocal. Rhubarb on sung (not spoken) vocals can be rougher; `cues_override.tsv` is the fix-up path.
 - Speed on Jason's PC: cloud renders ran ~1 s of video per second of wall time at 720p without Demucs.
+- v0.2: the singing fixes were tuned on synthetic tones and an eSpeak vocal, not on Jason's real sung vocals; dip thresholds may need adjusting once a real song is tried (BOC, Sparkler). The cutter was tested on synthetic pictures, not real Muse edits. The preview page was not opened in a real browser. `run_all_shots.bat` and `cut_mouths.bat` were not executed (no cmd.exe).
 
 ## Where the v0.1 files went (2026-12-11)
 
@@ -69,6 +92,7 @@ python devtools/make_demo_art.py demo/demo_shot
 python devtools/make_demo_audio.py demo/demo_shot   # needs espeak-ng
 python -m lipsync demo/demo_shot
 python devtools/build_zip.py
+NODE_PATH=<jsdom install>/node_modules node devtools/check_preview.js demo/demo_shot/work/preview.html   # optional
 ```
 
 ## Repair candidate PRG-R5 music (2026-12-20, branch claude/prg-r5-music-lipsync, not merged)
@@ -79,10 +103,19 @@ Built on `main` ad4250b; keeps every no-overwrite guard from item 4(d).
 - `work\cues_to_edit.tsv` carries `# song-sha256:` and `# start:`. A `cues_override` made for another start or song is refused; files without those lines work with a reminder. Rhubarb's own `cues.tsv` is still never rewritten.
 - shot.json: fps/height must be whole numbers (23.976 used to become 23), `name` must be a plain Windows file name, NaN/negative/text values are refused by name.
 - Tests: `tests/test_inputs_and_finish.py`. Still not run here: rhubarb.exe, real Demucs, the .bat files, any real song.
-- **`claude/lss-v0.2` (906e7b6) is still unmerged** and conflicts with `main` in README, cues, pipeline and render. When it is brought over, its preview page must export the two identity lines and its batch/redo must respect the no-overwrite guards.
+
+### v0.2 brought together with the guards (branch claude/prg-r5-music-lipsync-v02)
+
+A real merge of `claude/lss-v0.2` (906e7b6) into the repair branch. Where they disagreed:
+- v0.2 re-ran shots over their old results; `main` refused. Now `--redo` (or a yes when someone is at the keyboard) moves `work` and `output` to `previous\N` first. Never deleted, never without asking. `lipsync.queue` still always refuses.
+- `--all` decides "nothing changed" from the SHA-256 of every input (`work\made_from.json`), not file dates, and leaves changed shots alone unless told.
+- `work\cues_final.tsv` is now `work\cues_to_edit.tsv`, with the song and start lines; the preview page saves them too.
+- `cut_mouths --force` keeps the old character and mouths in `previous`.
+- `"closures": "off"` really looks for no dips. Switches in shot.json must be true/false without quotes.
 
 ## Later list (not in v0.1)
 a. Realistic-face route with LatentSync on Google Colab or an NVIDIA PC.
 b. Multiple characters in one shot.
-c. Simple preview UI (scrub the cues against the audio, click to change a mouth).
-- Smaller ideas noted while building: eye-only blink overlays instead of a full second picture; per-shot mouth tilt/rotation; batch-run every shot folder in the work folder.
+c. ~~Simple preview UI~~ done in v0.2 as `work\preview.html`. Next step there: drag block edges, waveform strip.
+- Smaller ideas noted while building: eye-only blink overlays instead of a full second picture; per-shot mouth tilt/rotation; ~~batch-run every shot folder~~ (v0.2).
+- From v0.2: tune dip thresholds on a real sung vocal; let the cutter also make `character_blink.png` from a tenth "eyes closed" picture; a lyric-aligned planned-cue route (TOOL BOOK v2 notes planned cues closed 18/18 M/B/P frames vs Rhubarb 7/18 on synthetic material) once word timings are available.

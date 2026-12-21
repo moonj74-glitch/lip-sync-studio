@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import MOUTH_SHAPES
 from .cues import read_text
+from .singing import SingingSettings
 
 AUDIO_EXTS = (".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".aiff", ".aif")
 
@@ -70,6 +71,8 @@ class Shot:
     blink_every: float
     blink_frames: int
     output: Path
+    audio_out: bool = True
+    singing: SingingSettings = field(default_factory=SingingSettings)
     warnings: list[str] = field(default_factory=list)
 
     @property
@@ -111,6 +114,12 @@ def _whole(value, name: str, low: int, high: int) -> int:
     if not low <= n <= high:
         raise ShotError(f"shot.json: {name} must be between {low} and {high} (it is {value!r})")
     return int(n)
+
+
+def _yes_no(value, name: str) -> bool:
+    if not isinstance(value, bool):  # "false" in quotes would otherwise count as true
+        raise ShotError(f"shot.json: {name} must be true or false (without quotes), not {value!r}")
+    return value
 
 
 def _section(cfg: dict, key: str) -> dict:
@@ -205,8 +214,21 @@ def load_shot(folder: str | Path, height_override: int | None = None) -> Shot:
     if lyrics is None and cues_override is None:
         warnings.append("No lyrics.txt: Rhubarb will guess the words, so the mouth timing will be rougher.")
 
+    out = _section(cfg, "output")
+    fps = _whole(out.get("fps", 24), "output fps", 1, 120)
+
     start = parse_time(cfg.get("start"), "start") or 0.0
     end = parse_time(cfg.get("end"), "end")
+    # Shot lists often give windows as video frames, e.g. [2183, 2367): first frame in, first frame out.
+    for key, other in (("start_frame", "start"), ("end_frame", "end")):
+        if cfg.get(key) is not None:
+            if cfg.get(other) not in (None, ""):
+                raise ShotError(f'shot.json has both "{other}" and "{key}"; keep one of them')
+            seconds = _whole(cfg[key], key, 0, 120 * 24 * 3600) / fps
+            if key == "start_frame":
+                start = seconds
+            else:
+                end = seconds
     if end is not None and end <= start:
         raise ShotError(f"end ({end}s) must be later than start ({start}s)")
 
@@ -217,11 +239,10 @@ def load_shot(folder: str | Path, height_override: int | None = None) -> Shot:
     if anchor not in ("center", "top-left"):
         raise ShotError('mouth "anchor" must be "center" or "top-left"')
 
-    out = _section(cfg, "output")
     height = _whole(height_override or out.get("height", 720), "output height", 16, 4320)
     if height not in (720, 1080):
         warnings.append(f"Output height {height} isn't 720 or 1080; using it anyway.")
-    fps = _whole(out.get("fps", 24), "output fps", 1, 120)
+    audio_out = _yes_no(out.get("audio", True), "output audio")
     fit = str(out.get("fit", "contain")).lower()
     if fit not in ("contain", "cover"):
         raise ShotError('output "fit" must be "contain" (show the whole picture) or "cover" (fill the frame)')
@@ -232,9 +253,18 @@ def load_shot(folder: str | Path, height_override: int | None = None) -> Shot:
     if isolate not in ("auto", "on", "off"):
         raise ShotError('"isolate_vocals" must be "auto", "on" or "off"')
 
+    sing = _section(cfg, "singing")
+    closures = str(sing.get("closures", "suggest")).lower()
+    if closures not in ("suggest", "auto", "off"):
+        raise ShotError('singing "closures" must be "suggest", "auto" or "off"')
+    singing = SingingSettings(
+        fill_voiced_rests=_yes_no(sing.get("fill_voiced_rests", True), "singing fill_voiced_rests"), closures=closures,
+        min_hold_frames=_whole(sing.get("min_hold_frames", 2), "singing min_hold_frames", 1, 120),
+        dip_db=_number(sing.get("dip_db", 9.0), "singing dip_db", above=0))
+
     name = _video_name(cfg.get("name") or folder.name)
     out_dir = folder / "output"
-    output = out_dir / f"{name}_lipsync_{height}p.mp4"
+    output = out_dir / f"{name}_lipsync_{height}p{'' if audio_out else '_silent'}.mp4"
 
     return Shot(
         folder=folder, character=character, character_blink=blink, mouths=mouths,
@@ -244,10 +274,10 @@ def load_shot(folder: str | Path, height_override: int | None = None) -> Shot:
         mouth_scale=_number(mouth.get("scale", 1.0), "mouth scale", above=0), mouth_anchor=anchor,
         height=height, fps=fps, background=_color(out.get("background", "#000000")), fit=fit,
         isolate_vocals=isolate, recognizer=str(cfg.get("recognizer", "pocketSphinx")),
-        bob_enabled=bool(bob.get("enabled", True)), bob_amount=_number(bob.get("amount_px", 4), "head_bob amount_px", low=0),
+        bob_enabled=_yes_no(bob.get("enabled", True), "head_bob enabled"), bob_amount=_number(bob.get("amount_px", 4), "head_bob amount_px", low=0),
         bob_period=_number(bob.get("period_s", 2.0), "head_bob period_s", low=0),
-        blink_enabled=bool(blink_cfg.get("enabled", True)) and blink is not None,
+        blink_enabled=_yes_no(blink_cfg.get("enabled", True), "blink enabled") and blink is not None,
         blink_every=_number(blink_cfg.get("every_s", 4.0), "blink every_s", low=0),
         blink_frames=_whole(blink_cfg.get("duration_frames", 3), "blink duration_frames", 0, 1000),
-        output=output, warnings=warnings,
+        output=output, audio_out=audio_out, singing=singing, warnings=warnings,
     )

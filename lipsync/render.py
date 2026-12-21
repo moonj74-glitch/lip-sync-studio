@@ -168,11 +168,12 @@ def _video_frames(path: Path) -> int:
     return int(text) if text.isdigit() else -1
 
 
-def encode(maker: FrameMaker, shapes: list[str], fps: int, audio_wav: Path, duration: float,
+def encode(maker: FrameMaker, shapes: list[str], fps: int, audio_wav: Path | None, duration: float,
            output: Path, blinks: list[bool] | None = None, upscale_to: int | None = None,
            log=print) -> Path:
     """Pipe frames into FFmpeg and mux the shot's audio. Video and audio are both cut to `duration`.
 
+    With audio_wav=None the MP4 has picture only (for laying over the untouched album audio in an editor).
     The video is written as "<name>.unfinished.mp4" and only gets its real name once FFmpeg has
     finished and every frame is in it, so a file with the real name is always a whole video."""
     L = maker.layout
@@ -189,12 +190,15 @@ def encode(maker: FrameMaker, shapes: list[str], fps: int, audio_wav: Path, dura
     if upscale_to:
         vf = ["-vf", f"scale={even(upscale_to * 16 / 9)}:{even(upscale_to)}:flags=lanczos"]
     cmd = [tools.ffmpeg(), "-n", "-v", "error",
-           "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{L.width}x{L.height}", "-r", str(fps), "-i", "pipe:0",
-           "-i", str(audio_wav),
-           "-map", "0:v:0", "-map", "1:a:0", *vf,
-           "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
-           "-c:a", "aac", "-b:a", "192k",
-           "-t", f"{duration:.6f}", "-movflags", "+faststart", str(partial)]
+           "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{L.width}x{L.height}", "-r", str(fps), "-i", "pipe:0"]
+    if audio_wav is not None:
+        cmd += ["-i", str(audio_wav), "-map", "0:v:0", "-map", "1:a:0"]
+    else:
+        cmd += ["-map", "0:v:0", "-an"]
+    cmd += [*vf, "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]
+    if audio_wav is not None:
+        cmd += ["-c:a", "aac", "-b:a", "192k"]
+    cmd += ["-t", f"{duration:.6f}", "-movflags", "+faststart", str(partial)]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     cache: dict[tuple, bytes] = {}
     cache_limit = max(1, (400 * 1024 * 1024) // (L.width * L.height * 3))  # keep memory use under ~400 MB

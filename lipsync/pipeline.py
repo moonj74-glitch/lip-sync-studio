@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import time
 import unicodedata
@@ -10,10 +11,11 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import __version__, audio, tools
+from . import __version__, audio, preview, singing, tools
 from .config import Shot, ShotError, load_shot
-from .cues import (Cue, CueError, check_identity, load_cues, read_text, shapes_per_frame, write_editable,
-                   write_tsv)
+from .cues import (Cue, CueError, check_identity, frames_to_cues, load_cues, read_text, shapes_per_frame,
+                   write_editable, write_tsv)
+from .previous import set_aside
 from .render import FrameMaker, blink_schedule, encode
 
 _ASCII_FIXES = {"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": " - ",
@@ -44,6 +46,14 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def inputs(shot: Shot) -> dict[str, str]:
+    """Every file the shot is made from, with its SHA-256 (saved as work\\made_from.json)."""
+    files = [shot.folder / "shot.json", shot.character, shot.character_blink, *shot.mouths.values(), shot.audio,
+             shot.vocal, shot.lyrics, shot.cues_override]
+    return {str(p.relative_to(shot.folder) if p.is_relative_to(shot.folder) else p).replace("\\", "/"): _sha256(p)
+            for p in files if p is not None}
+
+
 def _load_override(shot: Shot, song_sha: str, duration: float, log) -> list[Cue]:
     """Read hand-made timing and make sure it can belong to this shot."""
     name = shot.cues_override.name  # type: ignore[union-attr]
@@ -65,7 +75,9 @@ def _load_override(shot: Shot, song_sha: str, duration: float, log) -> list[Cue]
 
 
 def make_shot(folder: str | Path, height: int | None = None, isolate: str | None = None,
-              log=print) -> Path:
+              log=print, redo: bool = False) -> Path:
+    """Make one shot. With redo, an earlier work and output folder are moved to 'previous' first
+    (once the inputs have passed their checks); without it they stop the run."""
     t0 = time.time()
     shot: Shot = load_shot(folder, height_override=height)
     if isolate:
@@ -76,13 +88,13 @@ def make_shot(folder: str | Path, height: int | None = None, isolate: str | None
     # Item 4(d) no-overwrite guard — Vibe Computer Code, 2026-12-18:
     # refuse pre-existing work/output targets instead of reusing or overwriting them.
     work = shot.work_dir
-    if work.exists():
+    if work.exists() and not redo:
         raise ShotError(f"Work folder already exists: {work}\n"
                         "Refusing to overwrite it. Move it aside or delete it by hand, then run again.")
-    if shot.output.exists():
+    if shot.output.exists() and not redo:
         raise ShotError(f"Output video already exists: {shot.output}\n"
                         "Refusing to overwrite it. Move it aside or delete it by hand, then run again.")
-    if shot.output.parent.exists():
+    if shot.output.parent.exists() and not redo:
         raise ShotError(f"Output folder already exists: {shot.output.parent}\n"
                         "Refusing to overwrite it. Move it aside or delete it by hand, then run again.")
     song_len = tools.probe_duration(shot.audio)
@@ -100,6 +112,7 @@ def make_shot(folder: str | Path, height: int | None = None, isolate: str | None
 
     # Everything that can be wrong with the inputs is checked before the first file is made, so
     # fixing a typo and running again isn't blocked by a half-made work folder.
+    made_from = inputs(shot)
     song_sha = _sha256(shot.audio)
     cues: list[Cue] | None = None
     if shot.cues_override is not None:
@@ -132,16 +145,28 @@ def make_shot(folder: str | Path, height: int | None = None, isolate: str | None
     except OSError as exc:
         raise ShotError(f"One of the pictures can't be opened: {exc}") from exc
 
+    if redo:
+        kept = set_aside(shot.folder)
+        if kept:
+            log(f"The old results are kept in {kept}")
     # Exclusive create: even if the checks above raced, never merge into an existing work folder.
     work.mkdir(parents=True, exist_ok=False)
 
     mix_cut = audio.cut_segment(shot.audio, work / "mix_cut.wav", shot.start, duration)
 
+    with open(work / "made_from.json", "x", encoding="utf-8") as f:
+        json.dump(made_from, f, indent=1)
+
     cues_file = work / "cues.tsv"
+    vocal_for_levels: Path | None = None
+    hand_timed = cues is not None
     if cues is not None:
         log(f"Using your hand-made mouth timing from {shot.cues_override.name} (Rhubarb skipped).")  # type: ignore[union-attr]
         # Exclusive create in the fresh work folder; this is never Rhubarb's own output.
         write_tsv(cues, cues_file)
+        if shot.vocal is not None:
+            vocal_for_levels = audio.to_mono16k(
+                audio.cut_segment(shot.vocal, work / "vocal_cut.wav", shot.start, duration), work / "vocal_16k.wav")
     else:
         if shot.vocal is not None:
             log(f"Using the vocal track {shot.vocal.name} for mouth timing.")
@@ -160,19 +185,42 @@ def make_shot(folder: str | Path, height: int | None = None, isolate: str | None
             else:
                 vocal_cut = stem
         vocal16 = audio.to_mono16k(vocal_cut, work / "vocal_16k.wav")
+        if vocal_cut is not mix_cut:
+            vocal_for_levels = vocal16
         lyrics = clean_lyrics(shot.lyrics, work / "lyrics_clean.txt") if shot.lyrics else None
         log("Listening to the vocal with Rhubarb...")
         cues = audio.run_rhubarb(vocal16, cues_file, lyrics, shot.recognizer)
         # Item 4(d) guard — Vibe Computer Code, 2026-12-18: Rhubarb wrote cues_file
         # itself; never rewrite its output.
-    write_editable(cues, work / "cues_to_edit.tsv", song_sha, shot.start)
-    log(f"{len(cues)} mouth changes found (to fix some by hand, copy work\\cues_to_edit.tsv to cues_override.tsv).")
+        log(f"{len(cues)} mouth changes from Rhubarb (saved in work\\cues.tsv).")
 
     shapes = shapes_per_frame(cues, n_frames, shot.fps)
 
+    # Singing fixes: keep held notes open, find likely lip closures, remove flicker.
+    levels = None
+    if vocal_for_levels is not None:
+        samples, rate = singing.read_wav_mono(vocal_for_levels)
+        levels = singing.frame_levels(samples, rate, shot.fps, n_frames)
+    lyrics_text = read_text(shot.lyrics) if shot.lyrics else None
+    shapes, report = singing.apply(shapes, shot.fps, shot.singing, levels, lyrics_text, hand_timed)
+    for line in report.summary_lines():
+        log(line)
+    report.write(work / "checks.txt", shot.folder.name, round(shot.start * shot.fps))
+    final_cues = frames_to_cues(shapes, shot.fps)
+    write_editable(final_cues, work / "cues_to_edit.tsv", song_sha, shot.start)
+    log("To fix the mouth timing by hand, open work\\preview.html, or copy work\\cues_to_edit.tsv into the shot "
+        "folder as cues_override.tsv and edit it.")
+    try:
+        preview.write(shot, final_cues, report, duration, work / "preview.html", mix_cut, song_sha)
+    except OSError as exc:  # the preview is a convenience; never stop a render for it
+        log(f"Note: couldn't write the preview page ({exc}).")
+
     blinks = blink_schedule(n_frames, shot.fps, shot.blink_every, shot.blink_frames) if shot.blink_enabled else None
     log("Drawing frames and writing the video...")
-    encode(maker, shapes, shot.fps, mix_cut, duration, shot.output, blinks, upscale, log=log)
+    if not shot.audio_out:
+        log("Picture only (output \"audio\": false): lay it over the album audio in your editor.")
+    encode(maker, shapes, shot.fps, mix_cut if shot.audio_out else None, duration, shot.output, blinks, upscale,
+           log=log)
     log(f"Done in {time.time() - t0:.0f}s: {shot.output}")
     return shot.output
 
