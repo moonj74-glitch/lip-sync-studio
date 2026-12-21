@@ -87,7 +87,7 @@ Lip Sync\
 
 Then run **run_shot.bat** and type the folder name, or drag the shot folder onto run_shot.bat. For a 1080p video use **run_shot_1080.bat** instead.
 
-The video lands in the shot's `output` folder. A `work` folder holds the in-between files. To protect originals, this version refuses to reuse an existing `work` or `output` folder and uses exclusive/no-overwrite writes for cues, audio, Demucs output, and video. Move old results aside manually before a deliberate rerun; the queue consumer never deletes them.
+The video lands in the shot's `output` folder. A `work` folder holds the in-between files. To protect originals, this version refuses to reuse an existing `work` or `output` folder and uses exclusive/no-overwrite writes for cues, audio, Demucs output, and video. A video is called `..._lipsync_720p.unfinished.mp4` until every frame is in it, so one with the normal name is always complete. Move old results aside manually before a deliberate rerun; the queue consumer never deletes them.
 
 ### The mouth pictures
 
@@ -133,7 +133,9 @@ Open it with Notepad. Here's the demo's, with what each line means:
 
 ### When the timing is a little off
 
-After a run, `work\cues.tsv` lists every mouth change (time in seconds, then the shape letter). To fix a spot by hand, copy it into the shot folder, rename it `cues_override.tsv`, edit the times or letters in Notepad, and run the shot again. With that file present, Rhubarb is skipped and your timing is used exactly.
+After a run, `work\cues_to_edit.tsv` lists every mouth change (time in seconds from the start of the shot, then the shape letter). To fix a spot by hand, copy it into the shot folder, rename it `cues_override.tsv`, and edit the times or letters in Notepad. Then move the old `work` and `output` folders somewhere safe and run the shot again. With that file present, Rhubarb is skipped and your timing is used exactly.
+
+The lines starting with `#` at the top say which song file and which start time the timing was made for. If you later move the shot's `start` or swap the song, the run stops and tells you, instead of making a video with every mouth out of place. Timing files without those lines still work, with a reminder.
 
 Things that help Rhubarb most:
 - a vocal-only track (or the separator),

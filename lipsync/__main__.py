@@ -22,7 +22,7 @@ def main(argv=None) -> int:
     except (ValueError, ToolMissing) as exc:  # ShotError and CueError are ValueErrors
         print(f"\nPROBLEM: {exc}", file=sys.stderr)
         return 2
-    except RuntimeError as exc:
+    except (RuntimeError, OSError) as exc:
         print(f"\nSOMETHING WENT WRONG: {exc}", file=sys.stderr)
         return 1
     return 0

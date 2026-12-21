@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import random
 import subprocess
 from dataclasses import dataclass
@@ -138,14 +139,50 @@ def blink_schedule(n_frames: int, fps: float, every_s: float, length: int, seed:
     return out
 
 
+def _finish(partial: Path, output: Path) -> None:
+    """Give the finished video its real name, never replacing a file that is already there."""
+    try:
+        if os.name == "nt":
+            os.rename(partial, output)  # on Windows this refuses if the name is taken
+            return
+        os.link(partial, output)  # elsewhere rename would replace, and this refuses
+    except FileExistsError as exc:
+        raise ValueError(f"Refusing to overwrite existing video: {output}\n"
+                         f"The new one is finished and kept as {partial.name}.") from exc
+    except OSError:
+        if os.name == "nt":
+            raise
+        # this drive can't link files
+        if output.exists():
+            raise ValueError(f"Refusing to overwrite existing video: {output}\n"
+                             f"The new one is finished and kept as {partial.name}.") from None
+        os.rename(partial, output)
+        return
+    partial.unlink()
+
+
+def _video_frames(path: Path) -> int:
+    out = tools.run([tools.ffprobe(), "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=nb_frames",
+                     "-of", "default=noprint_wrappers=1:nokey=1", str(path)], "Checking the finished video")
+    text = out.stdout.strip()
+    return int(text) if text.isdigit() else -1
+
+
 def encode(maker: FrameMaker, shapes: list[str], fps: int, audio_wav: Path, duration: float,
            output: Path, blinks: list[bool] | None = None, upscale_to: int | None = None,
            log=print) -> Path:
-    """Pipe frames into FFmpeg and mux the shot's audio. Video and audio are both cut to `duration`."""
+    """Pipe frames into FFmpeg and mux the shot's audio. Video and audio are both cut to `duration`.
+
+    The video is written as "<name>.unfinished.mp4" and only gets its real name once FFmpeg has
+    finished and every frame is in it, so a file with the real name is always a whole video."""
     L = maker.layout
     # Item 4(d) no-overwrite guard — Vibe Computer Code, 2026-12-18.
     if output.exists():
         raise ValueError(f"Refusing to overwrite existing video: {output}\n"
+                         "Move it aside or delete it by hand, then run again.")
+    partial = output.with_name(output.stem + ".unfinished" + output.suffix)
+    if partial.exists():
+        raise ValueError(f"Refusing to overwrite an unfinished video: {partial}\n"
                          "Move it aside or delete it by hand, then run again.")
     output.parent.mkdir(parents=True, exist_ok=True)
     vf = []
@@ -157,7 +194,7 @@ def encode(maker: FrameMaker, shapes: list[str], fps: int, audio_wav: Path, dura
            "-map", "0:v:0", "-map", "1:a:0", *vf,
            "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "192k",
-           "-t", f"{duration:.6f}", "-movflags", "+faststart", str(output)]
+           "-t", f"{duration:.6f}", "-movflags", "+faststart", str(partial)]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
     cache: dict[tuple, bytes] = {}
     cache_limit = max(1, (400 * 1024 * 1024) // (L.width * L.height * 3))  # keep memory use under ~400 MB
@@ -174,10 +211,20 @@ def encode(maker: FrameMaker, shapes: list[str], fps: int, audio_wav: Path, dura
             proc.stdin.write(data)  # type: ignore[union-attr]
             if total >= 240 and i % (fps * 10) == 0 and i:
                 log(f"  drawing frames: {i}/{total}")
-    except BrokenPipeError:
-        pass
+    except OSError:  # a broken pipe, which Windows reports in more than one way
+        pass  # FFmpeg stopped early; its own message is reported below
+    except BaseException:  # drawing failed or Ctrl+C: don't let FFmpeg finish a cut-short video
+        proc.kill()
+        proc.communicate()
+        raise
     _, err_bytes = proc.communicate()
     err = (err_bytes or b"").decode(errors="replace")
     if proc.returncode != 0:
-        raise RuntimeError("FFmpeg couldn't write the video:\n" + err[-2000:])
+        raise RuntimeError(f"FFmpeg couldn't write the video (exit code {proc.returncode}). "
+                           f"Anything it did write is in {partial.name}.\n" + err[-2000:])
+    got = _video_frames(partial)
+    if got != total:
+        raise RuntimeError(f"The video came out with {got} frames instead of {total}, so it isn't finished. "
+                           f"It is kept as {partial.name} for a look.")
+    _finish(partial, output)
     return output

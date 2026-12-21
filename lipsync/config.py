@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import MOUTH_SHAPES
+from .cues import read_text
 
 AUDIO_EXTS = (".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".aiff", ".aif")
 
@@ -32,6 +34,8 @@ def parse_time(value, name: str) -> float | None:
         t = 0.0
         for p in parts:
             t = t * 60 + p
+    if not math.isfinite(t):
+        raise ShotError(f"{name}: {value!r} isn't a time")
     if t < 0:
         raise ShotError(f"{name} can't be negative")
     return t
@@ -86,11 +90,55 @@ def _find(folder: Path, name: str | None, default_stem: str, exts) -> Path | Non
     return None
 
 
+def _number(value, name: str, low: float | None = None, above: float | None = None) -> float:
+    try:
+        n = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ShotError(f"shot.json: {name} should be a number, not {value!r}") from exc
+    if isinstance(value, bool) or not math.isfinite(n):
+        raise ShotError(f"shot.json: {name} should be a number, not {value!r}")
+    if low is not None and n < low:
+        raise ShotError(f"shot.json: {name} can't be less than {low:g} (it is {value!r})")
+    if above is not None and n <= above:
+        raise ShotError(f"shot.json: {name} must be more than {above:g} (it is {value!r})")
+    return n
+
+
+def _whole(value, name: str, low: int, high: int) -> int:
+    n = _number(value, name)
+    if n != int(n):
+        raise ShotError(f"shot.json: {name} must be a whole number, not {value!r}")
+    if not low <= n <= high:
+        raise ShotError(f"shot.json: {name} must be between {low} and {high} (it is {value!r})")
+    return int(n)
+
+
+def _section(cfg: dict, key: str) -> dict:
+    value = cfg.get(key, {})
+    if not isinstance(value, dict):
+        raise ShotError(f'shot.json: "{key}" should be a group in curly brackets, like "{key}": {{ ... }}, not {value!r}')
+    return value
+
+
+_BAD_NAME = set('<>:"/\\|?*')
+_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
+def _video_name(value) -> str:
+    """The shot's name becomes the video's file name, so it must be one plain Windows file name."""
+    name = str(value).strip()
+    if (not name or name.startswith(".") or any(c in _BAD_NAME or ord(c) < 32 for c in name)
+            or name.split(".")[0].strip().upper() in _RESERVED):
+        raise ShotError(f'shot.json: "name" is used as the video\'s file name, so {value!r} won\'t work. '
+                        'Leave out < > : " / \\ | ? * and don\'t start it with a dot.')
+    return name
+
+
 def _color(value) -> tuple[int, int, int]:
     if isinstance(value, (list, tuple)) and len(value) == 3:
-        return tuple(int(v) for v in value)  # type: ignore[return-value]
+        return tuple(_whole(v, "output background", 0, 255) for v in value)  # type: ignore[return-value]
     text = str(value).strip().lstrip("#")
-    if len(text) == 6:
+    if len(text) == 6 and all(c in "0123456789abcdefABCDEF" for c in text):
         return tuple(int(text[i:i + 2], 16) for i in (0, 2, 4))  # type: ignore[return-value]
     raise ShotError(f"background color {value!r} should look like \"#000000\"")
 
@@ -103,11 +151,13 @@ def load_shot(folder: str | Path, height_override: int | None = None) -> Shot:
     cfg: dict = {}
     if cfg_path.is_file():
         try:
-            cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
+            cfg = json.loads(read_text(cfg_path))
         except json.JSONDecodeError as exc:
             raise ShotError(f"shot.json has a typo near line {exc.lineno}, column {exc.colno}: {exc.msg}") from exc
     else:
         raise ShotError(f"No shot.json in {folder}. Copy one from the demo shot and edit it.")
+    if not isinstance(cfg, dict):
+        raise ShotError("shot.json should be one group in curly brackets { ... }, like the demo shot's")
     warnings: list[str] = []
 
     character = _find(folder, cfg.get("character"), "character", (".png",))
@@ -140,39 +190,49 @@ def load_shot(folder: str | Path, height_override: int | None = None) -> Shot:
         else:
             raise ShotError('Couldn\'t tell which audio file is the song. Name it song.mp3 (or .wav), or set "audio" in shot.json.')
 
+    for stem, key, chosen in (("song", "audio", audio), ("vocal", "vocal", vocal)):
+        both = [f"{stem}{ext}" for ext in AUDIO_EXTS if (folder / f"{stem}{ext}").is_file()]
+        if len(both) > 1 and not cfg.get(key):
+            warnings.append(f"There are {len(both)} files called {stem} ({', '.join(both)}); using {chosen.name}. "
+                            f'Set "{key}" in shot.json to pick another.')
+
     lyrics = _find(folder, cfg.get("lyrics"), "lyrics", (".txt",))
-    if lyrics is None:
-        warnings.append("No lyrics.txt: Rhubarb will guess the words, so the mouth timing will be rougher.")
     cues_override = _find(folder, cfg.get("cues_override"), "cues_override", (".tsv", ".json", ".txt"))
+    both = [f"cues_override{ext}" for ext in (".tsv", ".json", ".txt") if (folder / f"cues_override{ext}").is_file()]
+    if len(both) > 1 and not cfg.get("cues_override"):
+        raise ShotError(f"There are {len(both)} hand-made timing files ({', '.join(both)}) and no way to tell which is "
+                        'current. Keep one, or name it in shot.json: "cues_override": "' + both[0] + '"')
+    if lyrics is None and cues_override is None:
+        warnings.append("No lyrics.txt: Rhubarb will guess the words, so the mouth timing will be rougher.")
 
     start = parse_time(cfg.get("start"), "start") or 0.0
     end = parse_time(cfg.get("end"), "end")
     if end is not None and end <= start:
         raise ShotError(f"end ({end}s) must be later than start ({start}s)")
 
-    mouth = cfg.get("mouth", {})
+    mouth = _section(cfg, "mouth")
     if "x" not in mouth or "y" not in mouth:
         raise ShotError('shot.json needs "mouth": {"x": ..., "y": ...} — the pixel spot on character.png where the mouth goes')
     anchor = str(mouth.get("anchor", "center")).lower()
     if anchor not in ("center", "top-left"):
         raise ShotError('mouth "anchor" must be "center" or "top-left"')
 
-    out = cfg.get("output", {})
-    height = int(height_override or out.get("height", 720))
+    out = _section(cfg, "output")
+    height = _whole(height_override or out.get("height", 720), "output height", 16, 4320)
     if height not in (720, 1080):
         warnings.append(f"Output height {height} isn't 720 or 1080; using it anyway.")
-    fps = int(out.get("fps", 24))
+    fps = _whole(out.get("fps", 24), "output fps", 1, 120)
     fit = str(out.get("fit", "contain")).lower()
     if fit not in ("contain", "cover"):
         raise ShotError('output "fit" must be "contain" (show the whole picture) or "cover" (fill the frame)')
 
-    bob = cfg.get("head_bob", {})
-    blink_cfg = cfg.get("blink", {})
+    bob = _section(cfg, "head_bob")
+    blink_cfg = _section(cfg, "blink")
     isolate = str(cfg.get("isolate_vocals", "auto")).lower()
     if isolate not in ("auto", "on", "off"):
         raise ShotError('"isolate_vocals" must be "auto", "on" or "off"')
 
-    name = cfg.get("name") or folder.name
+    name = _video_name(cfg.get("name") or folder.name)
     out_dir = folder / "output"
     output = out_dir / f"{name}_lipsync_{height}p.mp4"
 
@@ -180,14 +240,14 @@ def load_shot(folder: str | Path, height_override: int | None = None) -> Shot:
         folder=folder, character=character, character_blink=blink, mouths=mouths,
         audio=audio, vocal=vocal, lyrics=lyrics, cues_override=cues_override,
         start=start, end=end,
-        mouth_x=float(mouth["x"]), mouth_y=float(mouth["y"]),
-        mouth_scale=float(mouth.get("scale", 1.0)), mouth_anchor=anchor,
+        mouth_x=_number(mouth["x"], "mouth x"), mouth_y=_number(mouth["y"], "mouth y"),
+        mouth_scale=_number(mouth.get("scale", 1.0), "mouth scale", above=0), mouth_anchor=anchor,
         height=height, fps=fps, background=_color(out.get("background", "#000000")), fit=fit,
         isolate_vocals=isolate, recognizer=str(cfg.get("recognizer", "pocketSphinx")),
-        bob_enabled=bool(bob.get("enabled", True)), bob_amount=float(bob.get("amount_px", 4)),
-        bob_period=float(bob.get("period_s", 2.0)),
+        bob_enabled=bool(bob.get("enabled", True)), bob_amount=_number(bob.get("amount_px", 4), "head_bob amount_px", low=0),
+        bob_period=_number(bob.get("period_s", 2.0), "head_bob period_s", low=0),
         blink_enabled=bool(blink_cfg.get("enabled", True)) and blink is not None,
-        blink_every=float(blink_cfg.get("every_s", 4.0)),
-        blink_frames=int(blink_cfg.get("duration_frames", 3)),
+        blink_every=_number(blink_cfg.get("every_s", 4.0), "blink every_s", low=0),
+        blink_frames=_whole(blink_cfg.get("duration_frames", 3), "blink duration_frames", 0, 1000),
         output=output, warnings=warnings,
     )

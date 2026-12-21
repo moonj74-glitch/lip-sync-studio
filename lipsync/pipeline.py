@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 import time
 import unicodedata
@@ -11,7 +12,8 @@ from PIL import Image
 
 from . import __version__, audio, tools
 from .config import Shot, ShotError, load_shot
-from .cues import load_cues, shapes_per_frame, write_tsv
+from .cues import (Cue, CueError, check_identity, load_cues, read_text, shapes_per_frame, write_editable,
+                   write_tsv)
 from .render import FrameMaker, blink_schedule, encode
 
 _ASCII_FIXES = {"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": " - ",
@@ -20,7 +22,7 @@ _ASCII_FIXES = {"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—
 
 def clean_lyrics(src: Path, dst: Path) -> Path:
     """Rhubarb is happiest with plain text: straighten curly quotes, drop accents and section labels."""
-    text = src.read_text(encoding="utf-8-sig", errors="replace")
+    text = read_text(src)
     for a, b in _ASCII_FIXES.items():
         text = text.replace(a, b)
     text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
@@ -32,6 +34,34 @@ def clean_lyrics(src: Path, dst: Path) -> Path:
         lines.append(s)
     dst.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
     return dst
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _load_override(shot: Shot, song_sha: str, duration: float, log) -> list[Cue]:
+    """Read hand-made timing and make sure it can belong to this shot."""
+    name = shot.cues_override.name  # type: ignore[union-attr]
+    try:
+        cues = load_cues(shot.cues_override)  # type: ignore[arg-type]
+        known = check_identity(read_text(shot.cues_override), song_sha, shot.start, shot.fps)  # type: ignore[arg-type]
+    except CueError as exc:
+        raise CueError(f"{name}: {exc}") from exc
+    if not known:
+        log(f"Note: {name} doesn't say which piece of the song it was made for. If you've moved the shot's start "
+            "or changed the song since, the mouth will be off.")
+    late = [c for c in cues if c.start >= duration + 1 / shot.fps]
+    if late and all(c in late or (c.start == 0 and c.shape == "X") for c in cues):
+        raise CueError(f"{name}: every mouth change is after the end of the shot ({duration:.2f}s), so the mouth would "
+                       "never move. Times count from the shot's start, not the song's.")
+    if late:
+        log(f"Note: {len(late)} mouth changes in {name} are after the end of the shot ({duration:.2f}s) and won't be seen.")
+    return cues
 
 
 def make_shot(folder: str | Path, height: int | None = None, isolate: str | None = None,
@@ -55,9 +85,6 @@ def make_shot(folder: str | Path, height: int | None = None, isolate: str | None
     if shot.output.parent.exists():
         raise ShotError(f"Output folder already exists: {shot.output.parent}\n"
                         "Refusing to overwrite it. Move it aside or delete it by hand, then run again.")
-    # Exclusive create: even if the checks above raced, never merge into an existing work folder.
-    work.mkdir(parents=True, exist_ok=False)
-
     song_len = tools.probe_duration(shot.audio)
     end = shot.end if shot.end is not None else song_len
     if shot.start >= song_len:
@@ -66,15 +93,53 @@ def make_shot(folder: str | Path, height: int | None = None, isolate: str | None
         log(f"Note: end ({end}s) is past the end of the song ({song_len:.2f}s); the extra time will be silent.")
     duration = end - shot.start
     n_frames = round(duration * shot.fps)
+    if n_frames < 1:
+        raise ShotError(f"The shot is only {duration:.3f}s long, which is less than one frame at {shot.fps} fps.")
     duration = n_frames / shot.fps  # whole frames, so picture and sound end together
     log(f"Shot runs {shot.start:.2f}s to {shot.start + duration:.2f}s ({duration:.2f}s, {n_frames} frames at {shot.fps} fps)")
+
+    # Everything that can be wrong with the inputs is checked before the first file is made, so
+    # fixing a typo and running again isn't blocked by a half-made work folder.
+    song_sha = _sha256(shot.audio)
+    cues: list[Cue] | None = None
+    if shot.cues_override is not None:
+        cues = _load_override(shot, song_sha, duration, log)
+    else:
+        if shot.vocal is not None:
+            vocal_len = tools.probe_duration(shot.vocal)
+            if shot.start >= vocal_len:
+                raise ShotError(f"The vocal track {shot.vocal.name} is {vocal_len:.1f}s long, so it ends before the shot "
+                                f"starts ({shot.start:.1f}s) and the mouth would never move.")
+            if abs(vocal_len - song_len) > 0.5:
+                log(f"Note: {shot.vocal.name} is {vocal_len:.2f}s but {shot.audio.name} is {song_len:.2f}s. "
+                    "They must start at the same moment or the mouth will be off.")
+        elif shot.isolate_vocals == "on" and tools.demucs_command() is None:
+            raise tools.ToolMissing("isolate_vocals is \"on\" but Demucs isn't installed (see README step 5).")
+        tools.rhubarb()
+
+    # 1080p: draw straight at 1080 when the art is big enough, otherwise draw at 720 and let FFmpeg upscale.
+    try:
+        with Image.open(shot.character) as im:
+            art_h = im.height
+        draw_h, upscale = shot.height, None
+        if shot.height > 720 and art_h < shot.height:
+            draw_h, upscale = 720, shot.height
+            log(f"character.png is only {art_h}px tall, so drawing at 720p and upscaling to {shot.height}p with FFmpeg.")
+        maker = FrameMaker(shot.character, shot.mouths, shot.mouth_x, shot.mouth_y, shot.mouth_scale,
+                           shot.mouth_anchor, draw_h, shot.background, shot.character_blink,
+                           shot.bob_amount if shot.bob_enabled else 0.0, shot.bob_period,
+                           fit=shot.fit, warn=lambda m: log("Note: " + m))
+    except OSError as exc:
+        raise ShotError(f"One of the pictures can't be opened: {exc}") from exc
+
+    # Exclusive create: even if the checks above raced, never merge into an existing work folder.
+    work.mkdir(parents=True, exist_ok=False)
 
     mix_cut = audio.cut_segment(shot.audio, work / "mix_cut.wav", shot.start, duration)
 
     cues_file = work / "cues.tsv"
-    if shot.cues_override is not None:
-        log(f"Using your hand-made mouth timing from {shot.cues_override.name} (Rhubarb skipped).")
-        cues = load_cues(shot.cues_override)
+    if cues is not None:
+        log(f"Using your hand-made mouth timing from {shot.cues_override.name} (Rhubarb skipped).")  # type: ignore[union-attr]
         # Exclusive create in the fresh work folder; this is never Rhubarb's own output.
         write_tsv(cues, cues_file)
     else:
@@ -100,22 +165,11 @@ def make_shot(folder: str | Path, height: int | None = None, isolate: str | None
         cues = audio.run_rhubarb(vocal16, cues_file, lyrics, shot.recognizer)
         # Item 4(d) guard — Vibe Computer Code, 2026-12-18: Rhubarb wrote cues_file
         # itself; never rewrite its output.
-    log(f"{len(cues)} mouth changes found (saved in work\\cues.tsv; copy it to cues_override.tsv to hand-edit).")
+    write_editable(cues, work / "cues_to_edit.tsv", song_sha, shot.start)
+    log(f"{len(cues)} mouth changes found (to fix some by hand, copy work\\cues_to_edit.tsv to cues_override.tsv).")
 
     shapes = shapes_per_frame(cues, n_frames, shot.fps)
 
-    # 1080p: draw straight at 1080 when the art is big enough, otherwise draw at 720 and let FFmpeg upscale.
-    with Image.open(shot.character) as im:
-        art_h = im.height
-    draw_h, upscale = shot.height, None
-    if shot.height > 720 and art_h < shot.height:
-        draw_h, upscale = 720, shot.height
-        log(f"character.png is only {art_h}px tall, so drawing at 720p and upscaling to {shot.height}p with FFmpeg.")
-
-    maker = FrameMaker(shot.character, shot.mouths, shot.mouth_x, shot.mouth_y, shot.mouth_scale,
-                       shot.mouth_anchor, draw_h, shot.background, shot.character_blink,
-                       shot.bob_amount if shot.bob_enabled else 0.0, shot.bob_period,
-                       fit=shot.fit, warn=lambda m: log("Note: " + m))
     blinks = blink_schedule(n_frames, shot.fps, shot.blink_every, shot.blink_frames) if shot.blink_enabled else None
     log("Drawing frames and writing the video...")
     encode(maker, shapes, shot.fps, mix_cut, duration, shot.output, blinks, upscale, log=log)

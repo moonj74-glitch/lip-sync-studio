@@ -71,6 +71,16 @@ python -m lipsync demo/demo_shot
 python devtools/build_zip.py
 ```
 
+## Repair candidate PRG-R5 music (2026-12-20, branch claude/prg-r5-music-lipsync, not merged)
+
+Built on `main` ad4250b; keeps every no-overwrite guard from item 4(d).
+- A video is `<name>.unfinished.mp4` until FFmpeg has succeeded and the frame count matches; only then does it get its real name, never replacing a file.
+- Inputs (cues, vocal length, Rhubarb/Demucs present, pictures, settings) are checked before `work\` is made, so a typo can be fixed and re-run without moving folders.
+- `work\cues_to_edit.tsv` carries `# song-sha256:` and `# start:`. A `cues_override` made for another start or song is refused; files without those lines work with a reminder. Rhubarb's own `cues.tsv` is still never rewritten.
+- shot.json: fps/height must be whole numbers (23.976 used to become 23), `name` must be a plain Windows file name, NaN/negative/text values are refused by name.
+- Tests: `tests/test_inputs_and_finish.py`. Still not run here: rhubarb.exe, real Demucs, the .bat files, any real song.
+- **`claude/lss-v0.2` (906e7b6) is still unmerged** and conflicts with `main` in README, cues, pipeline and render. When it is brought over, its preview page must export the two identity lines and its batch/redo must respect the no-overwrite guards.
+
 ## Later list (not in v0.1)
 a. Realistic-face route with LatentSync on Google Colab or an NVIDIA PC.
 b. Multiple characters in one shot.
