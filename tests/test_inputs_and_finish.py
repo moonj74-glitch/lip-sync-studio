@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import subprocess
+import threading
 import sys
 import tempfile
 import unittest
@@ -85,6 +86,26 @@ class FinishedVideos(Shots):
         with mock.patch.object(render.subprocess, "Popen", killed), self.assertRaisesRegex(RuntimeError, "exit code"):
             self.make(d)
         self.assertFalse((d / "output" / "shot_lipsync_720p.mp4").exists())
+
+    def test_a_flood_of_ffmpeg_messages_does_not_freeze_the_render(self):
+        """Stand-in FFmpeg: 1 MB of messages before it takes a single picture, then an error."""
+        d = self.shot()
+        real = subprocess.Popen
+        flood = "import sys; sys.stderr.write('x' * 1_000_000 + ' the real reason'); sys.stderr.flush(); sys.stdin.buffer.read(); sys.exit(3)"
+        started = []
+
+        def talkative(cmd, **k):
+            if "rawvideo" not in cmd:
+                return real(cmd, **k)
+            started.append(real([sys.executable, "-c", flood], **k))
+            timer = threading.Timer(20, started[0].kill)
+            timer.daemon = True
+            timer.start()
+            return started[0]
+
+        with mock.patch.object(render.subprocess, "Popen", talkative), \
+                self.assertRaisesRegex(RuntimeError, r"exit code 3[\s\S]*the real reason"):
+            self.make(d)
 
     def test_short_video_is_not_called_finished(self):
         d = self.shot()

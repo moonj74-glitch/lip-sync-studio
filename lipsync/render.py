@@ -6,6 +6,7 @@ import math
 import os
 import random
 import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -199,7 +200,9 @@ def encode(maker: FrameMaker, shapes: list[str], fps: int, audio_wav: Path | Non
     if audio_wav is not None:
         cmd += ["-c:a", "aac", "-b:a", "192k"]
     cmd += ["-t", f"{duration:.6f}", "-movflags", "+faststart", str(partial)]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    # Its messages go to a file: a full pipe would stop FFmpeg while we are still sending pictures, and both would wait for ever.
+    messages = tempfile.TemporaryFile()
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=messages)
     cache: dict[tuple, bytes] = {}
     cache_limit = max(1, (400 * 1024 * 1024) // (L.width * L.height * 3))  # keep memory use under ~400 MB
     total = len(shapes)
@@ -221,8 +224,10 @@ def encode(maker: FrameMaker, shapes: list[str], fps: int, audio_wav: Path | Non
         proc.kill()
         proc.communicate()
         raise
-    _, err_bytes = proc.communicate()
-    err = (err_bytes or b"").decode(errors="replace")
+    proc.communicate()
+    messages.seek(max(0, messages.seek(0, 2) - 8000))
+    err = messages.read().decode(errors="replace")
+    messages.close()
     if proc.returncode != 0:
         raise RuntimeError(f"FFmpeg couldn't write the video (exit code {proc.returncode}). "
                            f"Anything it did write is in {partial.name}.\n" + err[-2000:])
