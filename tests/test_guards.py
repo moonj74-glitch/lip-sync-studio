@@ -223,5 +223,11 @@ class PipelineGuards(unittest.TestCase):
             self.assertNotIn("already exists", str(cm.exception))
 
 
+class OddCharacters(unittest.TestCase):
+    def test_a_tool_that_worked_is_not_broken_by_an_odd_character(self):
+        done = tools.run([sys.executable, "-c", r"import sys; sys.stderr.buffer.write(b'title \xff end')"], "Test")
+        self.assertTrue(done.stderr.startswith("title ") and done.stderr.endswith(" end"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -73,7 +73,7 @@ def demucs_command() -> list[str] | None:
 
 def run(cmd: list[str], what: str, quiet: bool = True) -> subprocess.CompletedProcess:
     try:
-        proc = subprocess.run(cmd, capture_output=quiet, text=True)
+        proc = subprocess.run(cmd, capture_output=quiet, text=True, errors="replace")  # a file's own title may hold any character
     except FileNotFoundError as exc:
         raise ToolMissing(f"{what}: couldn't start {cmd[0]}") from exc
     if proc.returncode != 0:
