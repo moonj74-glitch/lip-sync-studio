@@ -221,6 +221,12 @@ class PreviewPage(unittest.TestCase):
         n = round(2.0 * 24)
         self.assertEqual(shapes_per_frame(before, n, 24), shapes_per_frame(after, n, 24))
 
+    def test_a_browsers_numbered_copy_of_the_timing_is_never_passed_over(self):
+        (self.dir / "cues_override (1).tsv").write_text("0\tX\n1\tD\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, r"cues_override \(1\)\.tsv"):
+            make_shot(self.dir, log=QUIET)
+        self.assertFalse((self.dir / "work").exists())
+
     def test_editing_logic(self):
         _, _, js = self._page()
         script = js + r"""

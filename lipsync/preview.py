@@ -157,6 +157,7 @@ if (typeof document !== "undefined" && DATA) (function () {
   var COLORS = { A: "#ff6b6b", B: "#ffd166", C: "#06d6a0", D: "#4cc9f0", E: "#b392f0", F: "#f4a261",
                  G: "#90be6d", H: "#f28482", X: "#777" };
   var cues = DATA.cues.map(function (c) { return [c[0], c[1]]; }), sel = 0, PX = 120;  // pixels per second
+  var saved = LSS.toTSV(cues, DATA.header);   // what is safe already: the run's own timing, then each saved file
   var aud = document.getElementById("aud"), pic = document.getElementById("pic"), g = pic.getContext("2d");
   var lane = document.getElementById("lane"), head = document.getElementById("head"), tl = document.getElementById("tl");
   document.getElementById("shotname").textContent = DATA.shot;
@@ -222,18 +223,26 @@ if (typeof document !== "undefined" && DATA) (function () {
   document.getElementById("late").onclick = function () { cues = LSS.nudge(cues, sel, 1, DATA.fps); build(); draw(); };
   document.getElementById("save").onclick = function () {
     var a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([LSS.toTSV(cues, DATA.header)], { type: "text/tab-separated-values" }));
+    saved = LSS.toTSV(cues, DATA.header);
+    a.href = URL.createObjectURL(new Blob([saved], { type: "text/tab-separated-values" }));
     a.download = "cues_override.tsv"; document.body.appendChild(a); a.click(); a.remove();
   };
   document.addEventListener("keydown", function (ev) {
-    if (ev.target.tagName === "TEXTAREA") return;
+    if (ev.target.tagName === "TEXTAREA" || ev.ctrlKey || ev.metaKey || ev.altKey) return;  // Ctrl+C, Ctrl+F and the like belong to the browser
     if (ev.code === "Space") { ev.preventDefault(); aud.paused ? aud.play() : aud.pause(); return; }
     var k = ev.key.toUpperCase();
     if (DATA.names[k]) { cues = LSS.setShape(cues, sel, k); build(); draw(); }
   });
   aud.onplay = function () { document.getElementById("play").textContent = "Pause"; };
   aud.onpause = function () { document.getElementById("play").textContent = "Play"; };
-  (function loop() { draw(); requestAnimationFrame(loop); })();
+  window.addEventListener("beforeunload", function (ev) {
+    if (LSS.toTSV(cues, DATA.header) !== saved) { ev.preventDefault(); ev.returnValue = "unsaved"; }
+  });
+  function follow() {   // while it plays, keep the white line in sight
+    var x = aud.currentTime * PX;
+    if (!aud.paused && (x < tl.scrollLeft || x > tl.scrollLeft + tl.clientWidth * 0.9)) tl.scrollLeft = x - tl.clientWidth * 0.1;
+  }
+  (function loop() { draw(); follow(); requestAnimationFrame(loop); })();
   ch.onload = draw; build();
 })();
 </script></body></html>

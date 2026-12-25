@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -129,6 +130,7 @@ def _section(cfg: dict, key: str) -> dict:
     return value
 
 
+_BROWSER_COPY = re.compile(r"cues_override ?\(\d+\)\.(tsv|json|txt)$", re.I)
 _BAD_NAME = set('<>:"/\\|?*')
 _RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 
@@ -211,6 +213,11 @@ def load_shot(folder: str | Path, height_override: int | None = None) -> Shot:
     if len(both) > 1 and not cfg.get("cues_override"):
         raise ShotError(f"There are {len(both)} hand-made timing files ({', '.join(both)}) and no way to tell which is "
                         'current. Keep one, or name it in shot.json: "cues_override": "' + both[0] + '"')
+    copies = sorted(p.name for p in folder.iterdir() if p.is_file() and _BROWSER_COPY.match(p.name))
+    if copies and not cfg.get("cues_override"):
+        raise ShotError(f"{copies[-1]} is in the shot folder. Browsers add a number like that when a file of the same "
+                        "name is already there, and it would not be used. Keep the timing you want as cues_override.tsv "
+                        "and move the other out.")
     if lyrics is None and cues_override is None:
         warnings.append("No lyrics.txt: Rhubarb will guess the words, so the mouth timing will be rougher.")
 

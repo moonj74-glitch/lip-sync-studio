@@ -17,19 +17,13 @@ echo The pictures' names must end in X, A, B, C, D, E, F, G and H, for example "
 echo.
 set "SRC=%~1"
 if "%SRC%"=="" set /p "SRC=Drag the folder with the nine pictures here, then press Enter: "
+if not defined SRC goto no_folder
 set "SRC=%SRC:"=%"
-if "%SRC%"=="" (
-  echo No folder given.
-  pause
-  exit /b 1
-)
+if "%SRC%"=="" goto no_folder
 set /p "NAME=Type a name for the new shot folder (it goes in the Lip Sync work folder), then press Enter: "
+if not defined NAME goto no_name
 set "NAME=%NAME:"=%"
-if "%NAME%"=="" (
-  echo No shot name given.
-  pause
-  exit /b 1
-)
+if "%NAME%"=="" goto no_name
 echo.
 "%PY%" -m lipsync.cutmouths "%SRC%" "%WORK%\%NAME%"
 set "RC=%ERRORLEVEL%"
@@ -42,3 +36,13 @@ if "%RC%"=="0" (
 echo.
 pause
 exit /b %RC%
+
+:no_folder
+echo No folder given.
+pause
+exit /b 1
+
+:no_name
+echo No shot name given.
+pause
+exit /b 1
