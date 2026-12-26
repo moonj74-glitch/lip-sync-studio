@@ -128,8 +128,8 @@ var LSS = (function () {
   function shapeAt(cues, t) { return cues.length ? cues[indexAt(cues, t)][1] : "X"; }
   function setShape(cues, i, shape) { var c = cues.map(function (x) { return x.slice(); }); c[i][1] = shape; return c; }
   function addAt(cues, t, fps) {
-    var tt = frameOf(t, fps) / fps;
-    for (var k = 0; k < cues.length; k++) if (Math.abs(cues[k][0] - tt) < 1e-6) return { cues: cues, index: k };
+    var f = frameOf(t, fps), tt = f / fps;
+    for (var k = 0; k < cues.length; k++) if (frameOf(cues[k][0], fps) === f) return { cues: cues, index: k };
     var c = sorted(cues.concat([[tt, shapeAt(cues, tt)]]));
     return { cues: c, index: indexAt(c, tt) };
   }
@@ -139,10 +139,9 @@ var LSS = (function () {
   }
   function nudge(cues, i, frames, fps) {
     if (i <= 0 || i >= cues.length) return cues;
-    var lo = cues[i - 1][0] + 1 / fps, hi = i + 1 < cues.length ? cues[i + 1][0] - 1 / fps : Infinity;
-    var t = (frameOf(cues[i][0], fps) + frames) / fps;
-    if (t < lo - 1e-9 || t > hi + 1e-9) return cues;
-    var c = cues.map(function (x) { return x.slice(); }); c[i][0] = t; return c;
+    var f = frameOf(cues[i][0], fps) + frames;   // whole frames: the stored times are rounded
+    if (f <= frameOf(cues[i - 1][0], fps) || (i + 1 < cues.length && f >= frameOf(cues[i + 1][0], fps))) return cues;
+    var c = cues.map(function (x) { return x.slice(); }); c[i][0] = f / fps; return c;
   }
   function toTSV(cues, header) {   // the header says which piece of the song this timing belongs to
     return (header || "") + cues.map(function (c) { return c[0].toFixed(3) + "\t" + c[1]; }).join("\n") + "\n";
@@ -162,18 +161,23 @@ if (typeof document !== "undefined" && DATA) (function () {
   var lane = document.getElementById("lane"), head = document.getElementById("head"), tl = document.getElementById("tl");
   document.getElementById("shotname").textContent = DATA.shot;
   aud.src = DATA.audio;
-  var ch = new Image(); ch.src = DATA.character.src;
+  function picture(src) {
+    var im = new Image();
+    im.onerror = function () { im.onerror = null; im.src = "../../" + src; };   // this page now sits in previous\N\work
+    im.src = src; return im;
+  }
+  var ch = picture(DATA.character.src);
   var mouths = {};
-  Object.keys(DATA.mouths).forEach(function (s) { var im = new Image(); im.src = DATA.mouths[s].src; mouths[s] = im; });
+  Object.keys(DATA.mouths).forEach(function (s) { mouths[s] = picture(DATA.mouths[s].src); });
   var sc = Math.min(1, 1280 / DATA.character.w);
   pic.width = Math.round(DATA.character.w * sc); pic.height = Math.round(DATA.character.h * sc);
   function draw() {
     var t = aud.currentTime, s = LSS.shapeAt(cues, t), m = DATA.mouths[s], mo = DATA.mouth;
     g.clearRect(0, 0, pic.width, pic.height);
-    if (ch.complete) g.drawImage(ch, 0, 0, pic.width, pic.height);
+    if (ch.naturalWidth) g.drawImage(ch, 0, 0, pic.width, pic.height);
     var w = m.w * mo.scale, h = m.h * mo.scale;
     var x = mo.anchor === "center" ? mo.x - w / 2 : mo.x, y = mo.anchor === "center" ? mo.y - h / 2 : mo.y;
-    if (mouths[s].complete) g.drawImage(mouths[s], x * sc, y * sc, w * sc, h * sc);
+    if (mouths[s].naturalWidth) g.drawImage(mouths[s], x * sc, y * sc, w * sc, h * sc);
     var f = LSS.frameOf(t, DATA.fps);
     var secs = t % 60;
     document.getElementById("clock").textContent = Math.floor(t / 60) + ":" + (secs < 10 ? "0" : "") + secs.toFixed(2);

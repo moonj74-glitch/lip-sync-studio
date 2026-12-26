@@ -30,7 +30,7 @@ def cut_segment(src: Path, dst: Path, start: float, duration: float, rate: int =
         tools.ffmpeg(), "-n", "-v", "error",
         "-ss", f"{start:.6f}", "-i", str(src),
         "-vn", "-ac", "2", "-ar", str(rate),
-        "-af", f"apad=whole_len={n_samples},atrim=end_sample={n_samples}",
+        "-af", f"aresample={rate},apad=whole_len={n_samples},atrim=end_sample={n_samples}",
         "-c:a", "pcm_s16le", str(dst),
     ], f"Cutting {src.name}")
     return dst

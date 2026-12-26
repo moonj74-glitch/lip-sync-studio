@@ -899,7 +899,7 @@ def main(argv=None) -> int:
                          "mode": "dry-run" if args.dry_run else "run",
                          "signed_by": SIGNED_BY, "ok": False,
                          "errors": [f"internal error: {type(exc).__name__}: {exc}"]}, 1
-    sys.stdout.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+    sys.stdout.write(json.dumps(payload, indent=2) + "\n")
     sys.stdout.flush()
     return code
 

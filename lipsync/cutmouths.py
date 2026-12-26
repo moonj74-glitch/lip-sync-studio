@@ -237,7 +237,7 @@ def main(argv=None) -> int:
             return 2
     try:
         cut(a.pictures.strip().strip('"'), a.shot_folder.strip().strip('"'), box, a.threshold, a.feather, a.force)
-    except CutError as exc:
+    except (CutError, OSError) as exc:
         print(f"\nPROBLEM: {exc}", file=sys.stderr)
         return 2
     return 0
