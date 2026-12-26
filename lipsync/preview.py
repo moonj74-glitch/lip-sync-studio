@@ -163,7 +163,8 @@ if (typeof document !== "undefined" && DATA) (function () {
   aud.src = DATA.audio;
   function picture(src) {
     var im = new Image();
-    im.onerror = function () { im.onerror = null; im.src = "../../" + src; };   // this page now sits in previous\N\work
+    if (/\/previous\/[^\/]+\/work\/[^\/]*$/.test(location.pathname))   // an archived page: its pictures are two folders up
+      im.onerror = function () { im.onerror = null; im.src = "../../" + src; };
     im.src = src; return im;
   }
   var ch = picture(DATA.character.src);

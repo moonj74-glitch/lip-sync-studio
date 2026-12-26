@@ -58,7 +58,13 @@ class Preview(unittest.TestCase):
 
     def test_a_missing_picture_is_looked_for_beside_the_shot_and_never_stops_the_page(self):
         # A page kept in previous\1\work is two folders deeper than when it was made.
-        self.assertIn('im.src = "../../" + src', preview.TEMPLATE)
+        function = re.search(r"  function picture\(src\) \{.*?\n  \}", preview.TEMPLATE, re.S)[0]
+        for page, tried in (("/p/scenes/s/work/preview.html", ["../a.png"]),
+                            ("/p/scenes/s/previous/1/work/preview.html", ["../a.png", "../../../a.png"])):
+            js = (f"var location = {{pathname: {page!r}}}, tried = []; function Image() {{}} Object.defineProperty(Image.prototype, 'src',"
+                  f" {{set: function (v) {{ tried.push(v); if (this.onerror) this.onerror(); }}}}); {function} picture('../a.png');")
+            out = subprocess.run(["node", "-e", js + "process.stdout.write(JSON.stringify(tried));"], capture_output=True, text=True, check=True)
+            self.assertEqual(json.loads(out.stdout), tried, page)
         self.assertEqual(len(re.findall(r"\.naturalWidth\) g\.drawImage", preview.TEMPLATE)), 2)
         self.assertNotIn(".complete) g.drawImage", preview.TEMPLATE)
 
