@@ -78,6 +78,7 @@ class Dip:
     length: int       # frames below the dip threshold
     depth_db: float   # how far it drops below the surrounding singing
     bottom_db: float = -120.0  # loudness at the deepest frame
+    first: int | None = None
 
     @property
     def likely_closure(self) -> bool:
@@ -122,7 +123,7 @@ def find_dips(levels: list[float], voiced: list[bool], min_depth_db: float = 9.0
             low = min(range(f, g), key=lambda k: levels[k])
             depth = ref - levels[low]
             if depth >= min_depth_db:
-                dips.append(Dip(low, length, round(min(depth, 60.0), 1), round(levels[low], 1)))
+                dips.append(Dip(low, length, round(min(depth, 60.0), 1), round(levels[low], 1), f))
         f = g + 1
     return dips
 
@@ -210,16 +211,20 @@ def insert_closures(frames: list[str], dips: list[Dip], limit: int | None) -> tu
     candidates = [d for d in dips if d.likely_closure and
                   not any(out[k] == CLOSED for k in range(max(0, d.frame - 1), min(len(out), d.frame + 2)))]
     candidates.sort(key=lambda d: (d.length, -d.depth_db))   # short, sharp dips first
-    if limit is not None:
-        candidates = candidates[:max(0, limit)]
     used = []
-    for d in sorted(candidates, key=lambda d: d.frame):
+    for d in candidates:
+        if limit is not None and len(used) >= limit:
+            break
         span = max(1, min(3, d.length))
         start = max(0, d.frame - (span - 1) // 2)
+        if d.first is not None:
+            start = max(d.first, min(start, d.first + d.length - span))
+        if any(out[k] == CLOSED for k in range(max(0, start - 1), min(len(out), start + span + 1))):
+            continue
         for k in range(start, min(len(out), start + span)):
             out[k] = CLOSED
         used.append(d)
-    return out, used
+    return out, sorted(used, key=lambda d: d.frame)
 
 
 def smooth(frames: list[str], min_hold: int) -> tuple[list[str], int]:
@@ -235,6 +240,8 @@ def smooth(frames: list[str], min_hold: int) -> tuple[list[str], int]:
         if idx == 0 or shape == CLOSED or b - a >= min_hold:
             continue
         prev = out[a - 1]
+        if prev == CLOSED:  # never extend a closure into a reopening
+            continue
         for k in range(a, b):
             out[k] = prev
         removed += 1
@@ -265,6 +272,9 @@ class SingingReport:
     dips: list[Dip] = field(default_factory=list)
     inserted: list[Dip] = field(default_factory=list)
     final_closures: int = 0
+    changes: int = 0
+    holds: int = 0
+    closing_events: int = 0
     notes: list[str] = field(default_factory=list)
 
     def t(self, frame: int) -> str:
@@ -281,12 +291,15 @@ class SingingReport:
         if self.blips_removed:
             lines.append(f"Flicker removed: {self.blips_removed} mouth changes too short to read.")
         exp = f" (the lyrics suggest about {self.expected_closures})" if self.expected_closures is not None else ""
-        lines.append(f"Lip closures (M/B/P): Rhubarb gave {self.rhubarb_closures}{exp}; "
+        origin = "Hand timing" if self.hand_timed else "Rhubarb"
+        lines.append(f"Closed runs: {origin} gave {self.rhubarb_closures}{exp}; "
                      f"the video has {self.final_closures}.")
+        lines.append(f"Pose changes: {self.changes}; held frames after first: {self.holds}; "
+                     f"transitions into A: {self.closing_events}.")
         if self.inserted:
             n = len(self.inserted)
             lines.append(f"Closed the lips at {n} dip{'s' if n != 1 else ''} in the voice (see work\\checks.txt).")
-        elif self.dips:
+        elif self.dips and not self.hand_timed:
             n = sum(1 for d in self.dips if d.likely_closure)
             lines.append(f"{len(self.dips)} dips in the voice ({n} look like closures, the rest like gaps or "
                          "breaths) are listed in work\\checks.txt. Set \"closures\": \"auto\" in "
@@ -332,11 +345,15 @@ def apply(frames: list[str], fps: float, settings: SingingSettings, levels: list
             if settings.closures == "auto":
                 limit = None
                 if rep.expected_closures is not None:
-                    limit = max(0, rep.expected_closures - rep.rhubarb_closures)
+                    observed = sum(a != CLOSED and b == CLOSED for a,b in zip(out,out[1:]))
+                    limit = max(0, rep.expected_closures - observed)
                 out, rep.inserted = insert_closures(out, rep.dips, limit)
     elif not hand_timed:
         rep.notes.append("No vocal-only track, so held notes and closures weren't checked against the voice.")
     if not hand_timed:
         out, rep.blips_removed = smooth(out, settings.min_hold_frames)
     rep.final_closures = sum(1 for s, _, _ in runs(out) if s == CLOSED)
+    rep.changes = sum(a != b for a, b in zip(out, out[1:]))
+    rep.holds = max(0, len(out) - 1 - rep.changes)
+    rep.closing_events = sum(a != CLOSED and b == CLOSED for a, b in zip(out, out[1:]))
     return out, rep

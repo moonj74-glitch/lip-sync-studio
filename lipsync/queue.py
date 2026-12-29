@@ -39,6 +39,9 @@ from pathlib import Path
 
 from . import MOUTH_SHAPES, tools
 from .config import load_shot
+from .timing import boundary, window
+from . import receipt
+from uuid import uuid4
 
 QUEUE_SCHEMA = "aaa-lipsync-queue-v1"
 RESULT_SCHEMA = "aaa-lipsync-result-v1"
@@ -50,7 +53,6 @@ SOURCE_KEYS = ("shotlist", "lrc", "audio", "vocal_stem")
 FILE_ROLES = ("shot_json", "audio", "vocal", "lyrics", "character", "mouth")
 SINGLE_ROLES = ("shot_json", "audio", "vocal", "lyrics", "character")
 TIME_TOL = 1e-6        # schema: local_end equals song_end - song_start within 0.000001
-WAV_TIME_TOL = 0.05    # cut WAVs must be within +/-0.05 s of local_end (about one 24 fps frame)
 SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
 REPARSE_POINT = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
@@ -131,6 +133,10 @@ def _wav_info(path: Path) -> tuple[int, int, int, float]:
     """(channels, sample_width_bytes, frame_rate, duration_seconds) via the stdlib wave module."""
     with wave.open(str(path), "rb") as w:
         rate = w.getframerate()
+        if w.getnframes():
+            w.setpos(w.getnframes() - 1)
+            if len(w.readframes(1)) != w.getnchannels() * w.getsampwidth():
+                raise ValueError("truncated WAV sample data")
         return w.getnchannels(), w.getsampwidth(), rate, w.getnframes() / rate
 
 
@@ -587,6 +593,8 @@ def _validate_entry(raw, index: int, output_dir: Path) -> tuple[dict, dict | Non
         err(f"shot.json end ({shot.end}) does not match local_end ({le})")
 
     # Native values promised by the schema for queue entries.
+    if shot.cues_override is not None:
+        err("queue entries cannot supply override timing")
     if shot.height != 720:
         err(f"shot.json output height must be 720 for queue entries, got {shot.height}")
     if shot.fps != 24:
@@ -640,7 +648,7 @@ def _validate_entry(raw, index: int, output_dir: Path) -> tuple[dict, dict | Non
             if content not in (text + "\n", text + "\r\n"):
                 err("lyrics.txt content must be exactly the entry text plus a newline")
 
-    # Cut WAVs: 48 kHz stereo s16, duration within +/-0.05 s of local_end.
+    # Both cuts cover the same declared source samples before frame padding.
     if le is not None:
         for role in ("audio", "vocal"):
             lst = roles.get(role, [])
@@ -654,8 +662,8 @@ def _validate_entry(raw, index: int, output_dir: Path) -> tuple[dict, dict | Non
                 continue
             if (ch, sw, rate) != (2, 2, 48000):
                 err(f"{role} WAV must be 48 kHz stereo 16-bit, got {rate} Hz / {ch} ch / {sw * 8}-bit")
-            if abs(dur - le) > WAV_TIME_TOL:
-                err(f"{role} WAV duration {dur:.4f}s is not within +/-{WAV_TIME_TOL}s of local_end {le}s")
+            if round(dur * rate) != round(le * rate):
+                err(f"{role} WAV duration {dur:.7f}s differs from local_end {le}s on the sample grid")
             state[f"{role}_seconds"] = round(dur, 6)
 
         # Honest frame quantization: the native pipeline renders
@@ -664,7 +672,9 @@ def _validate_entry(raw, index: int, output_dir: Path) -> tuple[dict, dict | Non
         if fps <= 0:
             err(f"fps must be positive, got {fps}")
             return state, None
-        n_frames = round(le * fps)
+        n_frames = boundary(le, fps)
+        if shot.end is not None and window(shot.start, shot.end, fps) != (0, n_frames):
+            err("native shot window and queue disagree on the frame grid")
         if n_frames <= 0:
             err(f"local_end {le}s rounds to zero native video frames at {fps} fps")
         quantized = n_frames / fps
@@ -814,14 +824,26 @@ def run_queue(queue_path: str | Path, *, dry_run: bool = False,
             log(f"[{i + 1}/{len(entries)}] rendering {ent['id']} ...")
             renders += 1
             try:
-                output = renderer(ent["dir"], height=None,
-                                 isolate=isolate, log=log)
+                run = uuid4().hex
+                mark = receipt.active_run.set(run)
+                try:
+                    output = renderer(ent["dir"], height=None, isolate=isolate, log=log)
+                finally:
+                    receipt.active_run.reset(mark)
                 out_path = Path(output)
                 if not _is_within(out_path, ent["dir"]):
                     raise QueueError(f"renderer returned an output outside the entry folder: {out_path}")
                 if not out_path.is_file():
                     raise QueueError(f"renderer returned no output file: {out_path}")
-                digest = sha256_file(out_path)
+                if Path(os.path.abspath(out_path)) != output_dir / ent["expected_output"]:
+                    raise QueueError("renderer returned the wrong file")
+                if any(sha256_file(p) != h for _, p, h in ent["files"]):
+                    raise QueueError("entry changed while rendering")
+                from .pipeline import inputs
+                shot = load_shot(ent["dir"])
+                if isolate:
+                    shot.isolate_vocals = isolate
+                digest = receipt.checked(shot, inputs(shot), run, ent["frames"])
             except Exception as exc:  # stop on the first failure; never retry, never delete
                 problem = f"{type(exc).__name__}: {exc}"
                 log(f"ERROR rendering {ent['id']}: {problem}")
@@ -840,6 +862,18 @@ def run_queue(queue_path: str | Path, *, dry_run: bool = False,
         log(f"stopping on first failure at {ent['id']}; no retry, no delete; "
             "partial output preserved for manual recovery")
         break
+    # An earlier file may have changed while later jobs were rendering.
+    for item in completed.copy():
+        path = output_dir / item["output"]
+        try:
+            intact = (not _is_reparse(path.parent) and not _is_reparse(path)
+                      and path.is_file() and sha256_file(path) == item["output_sha256"])
+        except OSError:
+            intact = False
+        if not intact:
+            completed.remove(item)
+            failed.append({"id": item["id"], "folder": item["folder"],
+                           "error": "output changed before manifest completion"})
     not_run = [{"id": e["id"], "folder": e["folder"]} for e in entries[stop_index:]]
 
     payload = {**base, "ok": not failed, "valid": not failed, "renders": renders,

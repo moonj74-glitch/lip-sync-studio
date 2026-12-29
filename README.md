@@ -151,7 +151,7 @@ Open it with Notepad. Here's the demo's, with what each line means:
 | `mouth.scale` | Makes all the mouths bigger or smaller. `1.0` is the size they were drawn. |
 | `mouth.anchor` | `center` (x,y is the middle of the mouth) or `top-left` (x,y is the mouth picture's top-left corner). |
 | `output.height` | `720` (default) or `1080`. |
-| `output.fps` | Frames per second. 24 is the default. |
+| `output.fps` | Integer 1 through 120 (default 24). Use quoted strings `"23.976"`, `"29.97"` for exact decimals or `"24000/1001"`, `"30000/1001"` for NTSC ratios. Unquoted fractional values are rejected rather than silently rounded. |
 | `output.fit` | `contain` shows the whole picture, with side bars if it isn't 16:9. `cover` fills the frame and trims the edges. |
 | `output.background` | Colour of any side bars. |
 | `isolate_vocals` | `auto`: if there's no vocal track and the separator is installed, use it. `on`: always separate. `off`: never. |
@@ -187,6 +187,20 @@ After a run, open `work\preview.html` (double-click it; it opens in your web bro
 - Click the timeline to jump there. Click a block to pick it, then press a letter key (A–H or X) or click a letter button to change it.
 - **Add a change at the playhead**, **Delete picked change**, and **Move picked 1 frame earlier/later** do what they say.
 - **Save cues_override.tsv** downloads your timing. Move that file from your Downloads folder into the shot folder (next to shot.json) and run the shot again. With `cues_override.tsv` there, Rhubarb and the singing fixes are skipped and your timing is used exactly.
+
+The editor uses the frame under the playhead. The last visible frame is N−1; the end is exclusive.
+Undo and Redo keep 100 edits (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z or Ctrl+Y). A download request
+does not prove the file was saved. Verify the saved copy before confirming or closing the page.
+New previews embed their art so archived shots do not silently switch to a new drawing.
+Closed runs, changes into A and repeated frames are different counts. An initial A is not a closing movement.
+
+Start and end are rounded independently to the nearest absolute frame (ties to even).
+Adjacent clips on the same source share the cut sample. This may move a requested start by half a frame.
+Resampling from the beginning preserves phase but can take longer on late cuts.
+The MP4 comment links the render to a build, inputs, pose sequence and unique run.
+Batch reuse requires both the original input list and work/complete.json, unchanged output bytes and
+matching measured streams. Old exports without receipts are unverified; no automatic overwrite.
+The receipt is a local consistency check, not a digital signature. Queue clips remain 720p/24.
 
 You can also edit the timing as text: `work\cues_to_edit.tsv` is the timing the video used (time in seconds, then the letter). Copy it into the shot folder as `cues_override.tsv` and edit it in Notepad.
 

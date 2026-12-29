@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import MOUTH_SHAPES
+from .timing import boundary
 
 
 class CueError(ValueError):
@@ -79,9 +80,15 @@ def parse_json(text: str) -> list[Cue]:
     for i, item in enumerate(items):
         if not isinstance(item, dict) or "start" not in item or "value" not in item:
             raise CueError(f"cue {i}: needs a \"start\" time and a \"value\" (the mouth shape), got {item!r}")
-        cues.append(Cue(_check_time(item["start"], f"cue {i}"), _check_shape(str(item["value"]), f"cue {i}")))
-        if i == len(items) - 1 and "end" in item:
-            cues.append(Cue(_check_time(item["end"], f"cue {i} end"), "X"))
+        start = _check_time(item["start"], f"cue {i}")
+        if cues and start < cues[-1].start:
+            raise CueError(f"cue {i}: intervals overlap or go backwards")
+        cues.append(Cue(start, _check_shape(str(item["value"]), f"cue {i}")))
+        if "end" in item:
+            end = _check_time(item["end"], f"cue {i} end")
+            if end <= start:
+                raise CueError(f"cue {i}: end must follow start")
+            cues.append(Cue(end, "X"))
     return _normalise(cues)
 
 
@@ -122,7 +129,7 @@ def shapes_per_frame(cues: list[Cue], n_frames: int, fps: float, keep_closures: 
     if n_frames <= 0:
         return []
     frames = ["X"] * n_frames
-    starts = [min(n_frames, max(0, round(c.start * fps))) for c in cues]
+    starts = [min(n_frames, max(0, boundary(c.start, fps))) for c in cues]
     for i, cue in enumerate(cues):
         a = starts[i]
         b = starts[i + 1] if i + 1 < len(cues) else n_frames
@@ -135,8 +142,8 @@ def shapes_per_frame(cues: list[Cue], n_frames: int, fps: float, keep_closures: 
         for i, cue in enumerate(cues):
             a = starts[i]
             b = starts[i + 1] if i + 1 < len(cues) else n_frames
-            if cue.shape == "A" and a == b and a < n_frames:
-                frames[a] = "A"
+            if cue.shape == "A" and a == b and cue.start < n_frames / fps:
+                frames[min(a, n_frames - 1)] = "A"
     return frames
 
 

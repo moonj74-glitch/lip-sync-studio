@@ -13,6 +13,8 @@ from pathlib import Path
 from PIL import Image
 
 from . import tools
+from .timing import rate_text
+from . import receipt
 
 
 @dataclass
@@ -150,15 +152,6 @@ def _finish(partial: Path, output: Path) -> None:
     except FileExistsError as exc:
         raise ValueError(f"Refusing to overwrite existing video: {output}\n"
                          f"The new one is finished and kept as {partial.name}.") from exc
-    except OSError:
-        if os.name == "nt":
-            raise
-        # this drive can't link files
-        if output.exists():
-            raise ValueError(f"Refusing to overwrite existing video: {output}\n"
-                             f"The new one is finished and kept as {partial.name}.") from None
-        os.rename(partial, output)
-        return
     partial.unlink()
 
 
@@ -169,9 +162,9 @@ def _video_frames(path: Path) -> int:
     return int(text) if text.isdigit() else -1
 
 
-def encode(maker: FrameMaker, shapes: list[str], fps: int, audio_wav: Path | None, duration: float,
+def encode(maker: FrameMaker, shapes: list[str], fps: float, audio_wav: Path | None, duration: float,
            output: Path, blinks: list[bool] | None = None, upscale_to: int | None = None,
-           log=print) -> Path:
+           log=print, *, token=None) -> Path:
     """Pipe frames into FFmpeg and mux the shot's audio. Video and audio are both cut to `duration`.
 
     With audio_wav=None the MP4 has picture only (for laying over the untouched album audio in an editor).
@@ -191,7 +184,7 @@ def encode(maker: FrameMaker, shapes: list[str], fps: int, audio_wav: Path | Non
     if upscale_to:
         vf = ["-vf", f"scale={even(upscale_to * 16 / 9)}:{even(upscale_to)}:flags=lanczos"]
     cmd = [tools.ffmpeg(), "-n", "-v", "error",
-           "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{L.width}x{L.height}", "-r", str(fps), "-i", "pipe:0"]
+           "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{L.width}x{L.height}", "-r", rate_text(fps), "-i", "pipe:0"]
     if audio_wav is not None:
         cmd += ["-i", str(audio_wav), "-map", "0:v:0", "-map", "1:a:0"]
     else:
@@ -199,6 +192,8 @@ def encode(maker: FrameMaker, shapes: list[str], fps: int, audio_wav: Path | Non
     cmd += [*vf, "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]
     if audio_wav is not None:
         cmd += ["-c:a", "aac", "-b:a", "192k"]
+    if token:
+        cmd += ["-metadata", "comment=" + token]
     cmd += ["-t", f"{duration:.6f}", "-movflags", "+faststart", str(partial)]
     # Its messages go to a file: a full pipe would stop FFmpeg while we are still sending pictures, and both would wait for ever.
     messages = tempfile.TemporaryFile()
@@ -216,7 +211,7 @@ def encode(maker: FrameMaker, shapes: list[str], fps: int, audio_wav: Path | Non
                 if len(cache) < cache_limit:
                     cache[key] = data
             proc.stdin.write(data)  # type: ignore[union-attr]
-            if total >= 240 and i % (fps * 10) == 0 and i:
+            if total >= 240 and i % round(fps * 10) == 0 and i:
                 log(f"  drawing frames: {i}/{total}")
     except OSError:  # a broken pipe, which Windows reports in more than one way
         pass  # FFmpeg stopped early; its own message is reported below
@@ -235,5 +230,10 @@ def encode(maker: FrameMaker, shapes: list[str], fps: int, audio_wav: Path | Non
     if got != total:
         raise RuntimeError(f"The video came out with {got} frames instead of {total}, so it isn't finished. "
                            f"It is kept as {partial.name} for a look.")
+    if token:
+        receipt.inspect(partial, token, total, fps, upscale_to or L.height, audio_wav is not None)
+        expected = receipt.digest(partial)
     _finish(partial, output)
+    if token and receipt.digest(output) != expected:
+        raise ValueError("output changed during finalization")
     return output

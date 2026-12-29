@@ -9,6 +9,7 @@ from pathlib import Path
 from .config import load_shot
 from .pipeline import inputs, make_shot
 from .tools import ToolMissing
+from . import receipt
 
 SKIP_DIRS = {"work", "output", "previous"}
 
@@ -27,11 +28,13 @@ def shot_folders(root: Path) -> list[Path]:
     return found
 
 
-def state(folder: Path, height: int | None) -> str:
+def state(folder: Path, height: int | None, isolate=None) -> str:
     """"new", "made" (finished, from exactly these files), or why there are results that don't match."""
     if not any((folder / d).exists() for d in ("work", "output")):
         return "new"
     shot = load_shot(folder, height_override=height)
+    if isolate:
+        shot.isolate_vocals = isolate
     if not shot.output.is_file():
         others = sorted((folder / "output").glob("*.mp4")) if (folder / "output").is_dir() else []
         whole = [p.name for p in others if ".unfinished." not in p.name]
@@ -41,7 +44,13 @@ def state(folder: Path, height: int | None) -> str:
     except (OSError, ValueError):
         return "there's no record of what the video was made from"
     now = inputs(shot)
+    if not isinstance(made_from, dict):
+        return "invalid input record"
     if made_from == now:
+        try:
+            receipt.checked(shot, now)
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+            return "unverified output, changed settings or older build"
         return "made"
     changed = sorted(k for k in now.keys() | made_from.keys() if now.get(k) != made_from.get(k))
     return "changed since the video was made: " + ", ".join(changed[:4]) + (" and more" if len(changed) > 4 else "")
@@ -63,7 +72,7 @@ def run_all(root: str | Path, height: int | None = None, isolate: str | None = N
     states = {}
     for f in folders:
         try:
-            states[f] = state(f, height)
+            states[f] = state(f, height, isolate)
         except (ValueError, OSError):
             states[f] = "new"  # make_shot reports the problem
     stale = [f for f in folders if states[f] not in ("new", "made")]
@@ -80,6 +89,13 @@ def run_all(root: str | Path, height: int | None = None, isolate: str | None = N
         log("")
         log(f"===== {i}/{len(folders)}: {name} =====")
         if folder not in remake and states[folder] == "made":
+            try:
+                still_current = state(folder, height, isolate) == "made"
+            except (ValueError, OSError):
+                still_current = False
+            if not still_current:
+                results.append((name, "NOT REMADE: changed during batch"))
+                continue
             log("Already made and nothing has changed since; skipping. (Use --redo to make it again.)")
             results.append((name, "skipped (up to date)"))
             continue

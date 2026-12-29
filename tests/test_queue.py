@@ -145,6 +145,28 @@ def rehash(handle: dict, rel_path: str) -> None:
     save_queue(handle)
 
 
+def drawn_queue(handle):
+    """Upgrade placeholder pictures for verified renders. No recording or model."""
+    from tests.helpers import make_art
+    for entry in handle["queue"]["entries"]:
+        make_art(handle["out"]/entry["folder"], (320, 180), (20, 20))
+        for item in entry["files"]:
+            item["sha256"] = _sha(handle["out"]/item["path"])
+    save_queue(handle)
+
+
+def synthetic_render(entry_dir, **kwargs):
+    from unittest.mock import patch
+    from lipsync import pipeline, cues
+    def timing(_vocal, path, *_):
+        script = [cues.Cue(0, "X"), cues.Cue(.125, "D"), cues.Cue(.25, "A")]
+        cues.write_tsv(script, path)
+        return script
+    with patch.object(tools, "rhubarb", return_value="unused"), \
+            patch.object(pipeline.audio, "run_rhubarb", side_effect=timing):
+        return pipeline.make_shot(entry_dir, **kwargs)
+
+
 def snapshot(root: Path) -> dict:
     snap = {}
     for p in sorted(Path(root).rglob("*")):
@@ -472,17 +494,14 @@ class RunWithInjectedFakes(unittest.TestCase):
             self.assertFalse((self.h["out"] / eid / "work").exists())
 
     def test_fake_renderer_stops_on_first_failure_no_retry(self):
+        drawn_queue(self.h)
         calls = []
 
         def fake(entry_dir, *, height, isolate, log):
             calls.append(Path(entry_dir).name)
             if len(calls) == 2:
                 raise RuntimeError("boom (synthetic)")
-            outdir = Path(entry_dir) / "output"
-            outdir.mkdir(exist_ok=True)
-            out = outdir / f"{Path(entry_dir).name}_lipsync_720p.mp4"
-            out.write_bytes(b"fake mp4 " + Path(entry_dir).name.encode())
-            return out
+            return synthetic_render(entry_dir, height=height, isolate=isolate, log=log)
 
         payload, code = self._run(approve_test=True, render_entry=fake,
                                   runtime_missing_fn=lambda iso: [])
@@ -511,12 +530,8 @@ class RunWithInjectedFakes(unittest.TestCase):
         self.assertFalse((self.h["out"] / "S1_L3" / "work").exists())
 
     def test_fake_renderer_success_then_rerun_refused(self):
-        def fake(entry_dir, *, height, isolate, log):
-            outdir = Path(entry_dir) / "output"
-            outdir.mkdir(exist_ok=True)
-            out = outdir / f"{Path(entry_dir).name}_lipsync_720p.mp4"
-            out.write_bytes(b"fake mp4 " + Path(entry_dir).name.encode())
-            return out
+        drawn_queue(self.h)
+        fake = synthetic_render
 
         payload, code = self._run(approve_test=True, render_entry=fake,
                                   runtime_missing_fn=lambda iso: [])

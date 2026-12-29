@@ -43,6 +43,7 @@ Queue consumer validation:
 - The cutter writes absolute source paths. The consumer also accepts relative source paths resolved against the queue file's folder. Source hashes are always verified.
 - Queue rendering is fixed at the validated 720p/24 fps settings; there is no queue `--1080` override. The bridge refuses isolation/HD overrides. Any standalone `--isolate` override is explicit and reported, not inferred.
 - Zero-frame clips are refused. Immediately before each render, the consumer re-verifies hashes and the exact entry file set so a newly appeared `cues_override.tsv` or other file is refused.
+- Both WAVs must contain exactly round(local_end × 48000) frames, with full sample data. Local and native windows must quantize identically. Returned paths must match the expected output, with a current-run completion receipt, input and output hashes, and matching MP4 stream metadata. Completed bytes are checked again before manifest creation.
 - `expected_frames`/`expected_seconds` are quantization expectations, not measured durations. Native rounding up can add up to half a frame of tail silence; this is not claimed to be sample-exact video duration.
 - Dry-run tree-preservation evidence is scoped to the cutter queue root. Cross-tool smoke sets `PYTHONDONTWRITEBYTECODE=1` to avoid tool-repo bytecode writes.
 

@@ -11,6 +11,7 @@ from pathlib import Path
 from . import MOUTH_SHAPES
 from .cues import read_text
 from .singing import SingingSettings
+from .timing import RATES
 
 AUDIO_EXTS = (".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".aiff", ".aif")
 
@@ -23,6 +24,8 @@ def parse_time(value, name: str) -> float | None:
     """Accept 12.5, "12.5", "1:23.5" or "0:01:23.5". None means not set."""
     if value is None or value == "":
         return None
+    if isinstance(value, bool):
+        raise ShotError(f"{name}: a boolean is not a time")
     if isinstance(value, (int, float)):
         t = float(value)
     else:
@@ -60,7 +63,7 @@ class Shot:
     mouth_scale: float
     mouth_anchor: str
     height: int
-    fps: int
+    fps: int | float
     background: tuple[int, int, int]
     fit: str
     isolate_vocals: str
@@ -222,7 +225,8 @@ def load_shot(folder: str | Path, height_override: int | None = None) -> Shot:
         warnings.append("No lyrics.txt: Rhubarb will guess the words, so the mouth timing will be rougher.")
 
     out = _section(cfg, "output")
-    fps = _whole(out.get("fps", 24), "output fps", 1, 120)
+    rate = out.get("fps", 24)
+    fps = RATES[rate] if isinstance(rate, str) and rate in RATES else _whole(rate, "output fps", 1, 120)
 
     start = parse_time(cfg.get("start"), "start") or 0.0
     end = parse_time(cfg.get("end"), "end")
@@ -247,6 +251,9 @@ def load_shot(folder: str | Path, height_override: int | None = None) -> Shot:
         raise ShotError('mouth "anchor" must be "center" or "top-left"')
 
     height = _whole(height_override or out.get("height", 720), "output height", 16, 4320)
+    if height % 2:
+        height += 1
+        warnings.append(f"Rounded output height up to {height} for even video dimensions.")
     if height not in (720, 1080):
         warnings.append(f"Output height {height} isn't 720 or 1080; using it anyway.")
     audio_out = _yes_no(out.get("audio", True), "output audio")

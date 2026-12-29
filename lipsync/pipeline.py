@@ -16,6 +16,8 @@ from .config import Shot, ShotError, load_shot
 from .cues import (Cue, CueError, check_identity, frames_to_cues, load_cues, read_text, shapes_per_frame,
                    write_editable, write_tsv)
 from .previous import set_aside
+from .timing import boundary, window
+from . import receipt
 from .render import FrameMaker, blink_schedule, encode
 
 _ASCII_FIXES = {"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": " - ",
@@ -65,8 +67,11 @@ def _load_override(shot: Shot, song_sha: str, duration: float, log) -> list[Cue]
     if not known:
         log(f"Note: {name} doesn't say which piece of the song it was made for. If you've moved the shot's start "
             "or changed the song since, the mouth will be off.")
-    late = [c for c in cues if c.start >= duration + 1 / shot.fps]
-    if late and all(c in late or (c.start == 0 and c.shape == "X") for c in cues):
+    n = boundary(duration, shot.fps)
+    late = [c for c in cues if boundary(c.start, shot.fps) >= n
+            and not (c.shape == "A" and c.start < duration)
+            and not (c.shape == "X" and abs(c.start-duration) < 1e-9)]
+    if late and not any(k != "X" for k in shapes_per_frame(cues,n,shot.fps)):
         raise CueError(f"{name}: every mouth change is after the end of the shot ({duration:.2f}s), so the mouth would "
                        "never move. Times count from the shot's start, not the song's.")
     if late:
@@ -104,7 +109,10 @@ def make_shot(folder: str | Path, height: int | None = None, isolate: str | None
     if end > song_len + 0.05:
         log(f"Note: end ({end}s) is past the end of the song ({song_len:.2f}s); the extra time will be silent.")
     duration = end - shot.start
-    n_frames = round(duration * shot.fps)
+    requested_start = shot.start
+    shot.start, n_frames = window(shot.start, end, shot.fps)
+    if abs(requested_start-shot.start) > 1e-9:
+        log(f"Shared frame boundary: requested {requested_start:.9f}s, using {shot.start:.9f}s.")
     if n_frames < 1:
         raise ShotError(f"The shot is only {duration:.3f}s long, which is less than one frame at {shot.fps} fps.")
     duration = n_frames / shot.fps  # whole frames, so picture and sound end together
@@ -219,8 +227,15 @@ def make_shot(folder: str | Path, height: int | None = None, isolate: str | None
     log("Drawing frames and writing the video...")
     if not shot.audio_out:
         log("Picture only (output \"audio\": false): lay it over the album audio in your editor.")
-    encode(maker, shapes, shot.fps, mix_cut if shot.audio_out else None, duration, shot.output, blinks, upscale,
-           log=log)
+    token = receipt.tag(shot, made_from, shapes)
+    result = encode(maker, shapes, shot.fps, mix_cut if shot.audio_out else None, duration,
+                    shot.output, blinks, upscale, log=log, token=token)
+    if result != shot.output or inputs(shot) != made_from:
+        raise ValueError("wrong output or inputs changed while rendering")
+    receipt.inspect(result, token, n_frames, shot.fps, shot.height, shot.audio_out)
+    with open(work / "complete.json", "x", encoding="utf-8") as f:
+        json.dump(dict(token=token, frames=n_frames, name=result.name, bytes=result.stat().st_size,
+                       sha256=receipt.digest(result)), f, indent=1)
     log(f"Done in {time.time() - t0:.0f}s: {shot.output}")
     return shot.output
 

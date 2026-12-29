@@ -6,6 +6,7 @@ from pathlib import Path
 
 from . import tools
 from .cues import Cue, load_cues
+from .timing import samples
 
 SAMPLE_RATE = 48000
 
@@ -25,12 +26,17 @@ def cut_segment(src: Path, dst: Path, start: float, duration: float, rate: int =
     """
     _refuse_existing(dst, "file")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    n_samples = round(duration * rate)
+    first, n_samples = samples(start, duration, rate)
+    if n_samples <= 0:
+        raise ValueError("empty audio interval")
+    # Resample on the common source grid before trimming. Independent seeks
+    # reset filter phase at a seam (especially with 44.1 kHz sources).
     tools.run([
         tools.ffmpeg(), "-n", "-v", "error",
-        "-ss", f"{start:.6f}", "-i", str(src),
+        "-i", str(src),
         "-vn", "-ac", "2", "-ar", str(rate),
-        "-af", f"aresample={rate},apad=whole_len={n_samples},atrim=end_sample={n_samples}",
+        "-af", f"aresample={rate},atrim=start_sample={first}:end_sample={first+n_samples},"
+               f"asetpts=PTS-STARTPTS,apad=whole_len={n_samples},atrim=end_sample={n_samples}",
         "-c:a", "pcm_s16le", str(dst),
     ], f"Cutting {src.name}")
     return dst
