@@ -1,8 +1,8 @@
-# MuseTalk runner (0.8.0, test version)
+# MuseTalk runner (0.9.0, test version)
 
 Gives a singing face in a finished video clip a new mouth that follows the voice. For comparing with the paid lip-sync services. It is separate from the drawn-mouth route in `lipsync` and changes nothing there.
 
-**State, 2026-12-29:** 0.3.0 ran with the real model on Jason's PC (RTX 4070 Laptop, 8 GB) on three shots, 53 to 87 seconds for 3 to 6 seconds of video, 2.3 GB of graphics memory. Good on a face seen from the front. Weak where the old mouth was wide open: the old jaw stayed under the new mouth. 0.4.0 ran on the same shots and was better on two of the three; loud notes still opened too little. 0.5.0 is made for that ("open" pictures), and 0.6.0 lets the area over the chin grow by itself while a mouth is open; on Jason's three real shots they did not make a better mouth: a little wider, with rougher lips. The model has a small opening of its own. 0.7.0 puts ten seconds of silence in front of the voice, which opened the first pictures about a third wider on the painting (six starting points), and can keep the old mouth where it already fits. Neither has run on a real shot yet. 0.8.0 repairs the faults Perplexity found in 0.6.0 and can protect a microphone. Whether it is good enough: Jason decides by eye.
+**State, 2026-12-29:** 0.3.0 ran with the real model on Jason's PC (RTX 4070 Laptop, 8 GB) on three shots, 53 to 87 seconds for 3 to 6 seconds of video, 2.3 GB of graphics memory. Good on a face seen from the front. Weak where the old mouth was wide open: the old jaw stayed under the new mouth. 0.4.0 ran on the same shots and was better on two of the three; loud notes still opened too little. 0.5.0 is made for that ("open" pictures), and 0.6.0 lets the area over the chin grow by itself while a mouth is open; on Jason's three real shots they did not make a better mouth: a little wider, with rougher lips. The model has a small opening of its own. 0.7.0 puts ten seconds of silence in front of the voice, which opened the first pictures about a third wider on the painting (six starting points), and can keep the old mouth where it already fits. Neither has run on a real shot yet. 0.8.0 repairs the faults Perplexity found in 0.6.0 and can protect a microphone. 0.9.0 can open the painted mouth further on loud notes (`--open-more`). Whether it is good enough: Jason decides by eye.
 
 ## What it uses
 
@@ -89,6 +89,7 @@ The clip, the voice and the song must be the same piece: same beginning, same le
 | `--lead-in 2` | The voice file begins 2 seconds before the clip (and may end later). Use it when a clip begins in the middle of a note: the model then hears what came before. |
 | `--jaw-room 0.12` | More room below the chin. It opened the mouth clearly more on a painting, and not on Hold On 2:56. Try it, do not count on it. Above 0.2 the chin gets longer. |
 | `--opening 0.7` | How far loud notes may go toward the `"open"` pictures, 0 to 1. 1 is the normal value. |
+| `--open-more 0.06` | Opens the painted mouth further on loud notes, 0 to 0.1; 0 is the normal value. 0.06 is about 10 to 13 spots on a face 170 to 220 spots from nose to chin. **It stretches the mouth.** Jason bans stretching pictures and allowed this one exception on December 29, 2026: "Yes, mouth only". Only the mouth the model has just painted is moved: the lower lip goes down, the upper lip stays, a mouth the model closed stays closed, and beard and brush strokes go back on afterwards, unbent. Keep a version without it beside it so he can compare. The amount for every picture is in the record. |
 | `--strength 1.2` | An experiment, not recommended. At 1.5 and 2 lips turned white and black holes appeared in the mouth, so it stops at 1.3. |
 | `--fit` | Allows a voice or song of another length. The record says what was left out or added. |
 | `--shift-ms 20` | The mouth comes earlier by that much; minus for later. |
@@ -118,6 +119,6 @@ The clip, the voice and the song must be the same piece: same beginning, same le
 python -m unittest engines.musetalk.tests.test_runner
 ```
 
-64 tests. The five with tiny models are left out when PyTorch is not installed.
+70 tests. The five with tiny models are left out when PyTorch is not installed.
 
 The model steps in `model.py` follow MuseTalk 1.5, MIT License, Copyright (c) 2024 Tencent Music Entertainment Group.

@@ -566,6 +566,102 @@ class Better(Base):
             with self.assertRaisesRegex(RunnerError, "protect"):
                 self.run_it(files, "w")
 
+    # Jason, December 29, 2:54 PM, on stretching for lip sync: "Yes, mouth only"
+
+    def painted(self, gap, mic=False):
+        p = np.full((440, 300, 3), (190, 140, 110), np.uint8)
+        p[::8] = (170, 120, 95)                                      # lines, so every movement can be seen
+        cv2.ellipse(p, (150, 320), (46, gap + 12), 0, 0, 360, (190, 80, 80), -1)
+        if gap:
+            cv2.ellipse(p, (150, 320), (36, gap), 0, 0, 360, (25, 8, 8), -1)
+        if mic:
+            cv2.circle(p, (262, 340), 40, (15, 15, 15), -1)
+        return p, face.soft_mask(300, 440, (0.15, 0.6, 0.9, 0.95))
+
+    def test_the_opening_is_found_and_a_microphone_is_not_a_mouth(self):
+        for mic in (False, True):
+            new, mask = self.painted(10, mic)
+            x, top, high, wide = face.find_opening(new, mask)
+            self.assertTrue(abs(x - 150) < 3 and abs(top - 310) < 3 and abs(high - 21) < 4 and abs(wide - 72) < 6, (x, top, high, wide))
+            self.assertIsNone(face.find_opening(*self.painted(0, mic)))
+
+    def test_opening_moves_the_lower_lip_and_nothing_else(self):
+        new, mask = self.painted(10)
+        place = face.find_opening(new, mask)
+        got = face.open_mouth(new, *place, 12.0, end=410.0)
+        again = face.find_opening(got, mask)
+        self.assertLess(abs(again[1] - place[1]), 1.5)                # the upper lip stays
+        self.assertLess(abs(again[2] - place[2] - 12), 2.5)           # the opening is 12 higher
+        moved = (got != new).any(axis=2)
+        ys, xs = np.nonzero(moved)
+        self.assertGreaterEqual(ys.min(), place[1] - 2)
+        self.assertLessEqual(ys.max(), 410)                           # nothing at the chin edge
+        self.assertTrue(xs.min() > 85 and xs.max() < 215)             # not the cheeks
+        line = got[:, 150].astype(int).sum(axis=1)
+        self.assertLessEqual(line.max(), new.astype(int).sum(axis=2).max() + 12)       # nothing new is drawn
+        tight = face.open_mouth(new, *place, 40.0, end=365.0)         # no room: it opens less instead of folding the skin
+        self.assertLessEqual(np.nonzero((tight != new).any(axis=2))[0].max(), 366)
+
+    def test_a_narrow_mouth_opened_far_stays_smooth_inside(self):
+        """Found with the real model: opened by more than its own height, the mouth got a light patch in the middle."""
+        shade = np.tile(np.linspace(0, 200, 440)[:, None, None], (1, 300, 3)).astype(np.uint8)
+        got = face.open_mouth(shade, 150.0, 300.0, 5.0, 72.0, 14.0, end=410.0).astype(int)
+        steps = np.diff(got[:, :, 0], axis=0)
+        self.assertGreaterEqual(steps.min(), -1)                      # it only ever gets lighter downward, as before
+        self.assertLessEqual(steps.max(), 3)
+        self.assertLessEqual(np.abs(np.diff(got[:, :, 0], axis=1)).max(), 2)
+
+    def test_no_old_texture_lands_inside_the_opened_mouth(self):
+        new, mask = self.painted(10)
+        place = face.find_opening(new, mask)
+        got = face.open_mouth(new, *place, 12.0, end=410.0)
+        noisy = np.clip(got.astype(int) + np.random.default_rng(2).integers(-25, 26, got.shape), 0, 255).astype(np.uint8)
+        leave = face.inside_mouth(got.shape, *place, 12.0)
+        with_it, without = face.Detail()(got, [noisy], leave=leave).astype(int), face.Detail()(got, [noisy]).astype(int)
+        middle = np.s_[315:335, 130:170]
+        self.assertGreater(np.abs(without - got)[middle].max(), 5)
+        self.assertEqual(np.abs(with_it - got)[middle].max(), 0)
+        self.assertTrue((with_it[380:] == without[380:]).all())       # the beard below is as before
+        self.assertLess(face.inside_mouth(got.shape, *place, 0.05).max(), 0.05)
+
+    def test_the_amount_follows_voice_and_model_and_stops_at_a_cut(self):
+        spots = [face.Spot((0, 0, 9, 9), 1, i in (0, 30)) for i in range(60)]
+        boxes = [(0, 0, 300, 440)] * 60
+        found = [(150.0, 310.0, 21.0, 72.0)] * 60
+        found[14:17] = [None] * 3                                     # the model closed the mouth for an "m"
+        full = np.r_[np.zeros(5), np.ones(25), np.zeros(30)]
+        plan = face.plan_opening(found, boxes, spots, full, 0.06, 24.0)
+        amount = np.array([k[4] if k else 0 for k in plan])
+        self.assertTrue((amount[:3] == 0).all() and (amount[30:] == 0).all())
+        self.assertAlmostEqual(amount[22], 0.06 / 2 * 440, places=1)
+        self.assertGreater(amount[29], 12)                            # full until the cut
+        self.assertLess(amount[15], 1.5)
+        self.assertEqual(face.plan_opening([None] * 60, boxes, spots, full, 0.06, 24.0), [None] * 60)
+
+    def test_a_whole_run_opened_wider_changes_nothing_outside(self):
+        files = self.shot([drawn(i) for i in range(12)])
+        class Mouths(Pretend):
+            def mouths(self, faces, heard, **kw):
+                out = [f.copy() for f in faces]
+                for f in out:
+                    f[150:] = (200, 150, 120)
+                    cv2.ellipse(f, (128, 180), (34, 8), 0, 0, 360, (20, 5, 5), -1)
+                return out
+        with unittest.mock.patch.object(sound, "fullness", lambda *a: np.r_[np.zeros(4), np.ones(8)]):
+            plain = self.run_it(files, "plain", engine=Mouths())
+            wide = self.run_it(files, "wide", engine=Mouths(), open_more=0.06)
+        self.assertEqual(plain["opened_wider_by_spots"], [])
+        self.assertEqual(wide["opened_wider_by_spots"][0], 0)
+        self.assertGreater(wide["opened_wider_by_spots"][10], 3)
+        self.assertEqual(wide["check"]["spots_changed_outside_mouth_area"], 0)
+        a, b = (list(video.read_master(self.dir / d / "new mouth - lossless.mkv", 640, 360, 12)) for d in ("plain", "wide"))
+        self.assertTrue((a[0] == b[0]).all())
+        self.assertGreater((b[10].sum(axis=2) < 120).sum(), 1.2 * (a[10].sum(axis=2) < 120).sum())
+        self.assertFalse(list((self.dir / "wide").glob("*.tmp")))
+        for wrong in (-0.01, 0.2):
+            with self.assertRaisesRegex(RunnerError, "open-more"):
+                self.run_it(files, "w", open_more=wrong)
+
     def test_an_old_mouth_that_fits_can_stay(self):
         files = self.shot([drawn(i, mouth=2 if i < 8 else 20) for i in range(20)])
         files[2].write_text(json.dumps({"faces": [MARK], "relaxed": [1], "open": [15], "keep": [[10, 14]]}))

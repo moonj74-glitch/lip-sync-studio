@@ -289,8 +289,10 @@ class Detail:
         soft = cv2.GaussianBlur(face, (0, 0), reach)
         return soft, face - soft
 
-    def __call__(self, made: np.ndarray, sources: list, shares: list[float] | None = None) -> np.ndarray:
-        """shares: how much each source counts, so an example that is only just coming in does not jump in."""
+    def __call__(self, made: np.ndarray, sources: list, shares: list[float] | None = None,
+                 leave: np.ndarray | None = None) -> np.ndarray:
+        """shares: how much each source counts, so an example that is only just coming in does not jump in.
+        leave: 1 where nothing may be put, such as the inside of a mouth that was opened wider."""
         if self.amount <= 0:
             return made
         h, w = made.shape[:2]
@@ -310,7 +312,7 @@ class Detail:
             total += part
             best = np.maximum(best, same * share)
             fine += its_fine * part[..., None]
-        put = (best * self.amount)[..., None]
+        put = (best * self.amount * (1 if leave is None else 1 - leave))[..., None]
         return np.clip(np.rint(made + (fine / total[..., None] - own) * put), 0, 255).astype(np.uint8)
 
 
@@ -476,4 +478,90 @@ def blend(picture: np.ndarray, made: np.ndarray, box, mask: np.ndarray) -> np.nd
     new = made[b - y1:d - y1, a - x1:c - x1].astype(np.float32)
     mixed = np.rint(old + (new - old) * part)
     out[b:d, a:c] = np.where(part > 0, np.clip(mixed, 0, 255), old).astype(np.uint8)
+    return out
+
+
+# Opening the painted mouth wider. Jason's rule bans stretching pictures; on December 29, 2026, at 2:54 PM he allowed this
+# one exception, for lip sync: "Yes, mouth only". The idea and the first version are the Claude Code PC seat's (opener.py).
+# Only the mouth the model has just painted is moved, inside the mouth area, and before beard and brush strokes go back
+# on, so those are never bent.
+
+def find_opening(new: np.ndarray, mask: np.ndarray) -> tuple[float, float, float, float] | None:
+    """The dark of the mouth in a painted face: middle, top, height and width. None when the mouth is closed."""
+    ys, xs = np.nonzero(mask > 0.02)
+    if not len(ys):
+        return None
+    x1, y1, x2, y2 = xs.min(), ys.min(), xs.max() + 1, ys.max() + 1
+    grey = cv2.GaussianBlur(cv2.cvtColor(new, cv2.COLOR_RGB2GRAY), (3, 3), 0)[y1:y2, x1:x2]
+    inside = mask[y1:y2, x1:x2] > 0.02
+    dark = ((grey < 0.36 * np.median(grey[inside])) & inside).astype(np.uint8)
+    count, _, stats, _ = cv2.connectedComponentsWithStats(dark)
+    best = None
+    for x, y, w, h, size in stats[1:count]:
+        # what touches a side is a microphone or the background; a mouth is wider than it is high
+        if size >= 0.0004 * new.shape[0] * new.shape[1] and x > 0 and x + w < x2 - x1 and w > 0.8 * h and (best is None or size > best[0]):
+            best = size, (x1 + x + w / 2, float(y1 + y), float(h), float(w))
+    return best and best[1]
+
+
+def _smooth(values: np.ndarray, width: float) -> np.ndarray:
+    reach = max(1, math.ceil(3 * width))
+    near = np.exp(-0.5 * (np.arange(-reach, reach + 1) / width) ** 2)
+    return np.convolve(np.pad(values, reach, mode="edge"), near / near.sum(), "valid")
+
+
+def plan_opening(found: list, boxes, spots: list[Spot], full: np.ndarray, most: float, fps: float) -> list[tuple | None]:
+    """For every picture where the mouth is and how many spots further it opens. The amount follows the voice and the
+    model's own opening together, so a mouth it closed (m, b, p) stays closed. Smoothed in time, never across a cut."""
+    starts = [i for i, s in enumerate(spots) if s.begins] + [len(spots)]
+    out: list[tuple | None] = [None] * len(spots)
+    for a, b in zip(starts, starts[1:]):
+        have = np.array([f is not None for f in found[a:b]])
+        if not have.any():
+            continue
+        high = np.array([y2 - y1 for _, y1, _, y2 in boxes[a:b]], float)       # in parts of the face square, which may change size
+        size = np.array([[x2 - x1, y2 - y1, y2 - y1, x2 - x1] for x1, y1, x2, y2 in boxes[a:b]], float)
+        at, places = np.arange(b - a), np.array([f if f is not None else (0,) * 4 for f in found[a:b]]) / size
+        steady_ = np.array([_smooth(np.interp(at, at[have], places[have, k]), 0.05 * fps) for k in range(4)]).T
+        own = np.where(have, places[:, 2], 0)
+        amount = _smooth(most / 2 * full[a:b] * np.clip((own - 0.008) / 0.016, 0, 1), 0.033 * fps) * high
+        for i in range(b - a):
+            if amount[i] > 0.05:
+                out[a + i] = (*(steady_[i] * size[i]), float(amount[i]))
+    return out
+
+
+def inside_mouth(shape, middle: float, top: float, height: float, width: float, amount: float) -> np.ndarray:
+    """1 inside the opened mouth and on its rim, soft at the edge. Comes in with the amount, so it never jumps."""
+    h, w = shape[:2]
+    y, x = np.mgrid[0:h, 0:w].astype(np.float32)
+    high = height + amount
+    r = np.hypot((x - middle) / (0.56 * width + 0.01 * w), (y - top - high / 2) / (0.62 * high + 0.015 * h))
+    return np.clip((1.25 - r) / 0.25, 0, 1) * min(1.0, amount / (0.008 * h))
+
+
+def open_mouth(new: np.ndarray, middle: float, top: float, height: float, width: float, amount: float, end: float) -> np.ndarray:
+    """Lowers the lower lip by `amount` spots and opens the dark between the lips. The upper lip stays. The move fades out
+    below the lip before `end` and to the sides a little past the corners."""
+    h, w = new.shape[:2]
+    lip = 0.045 * h
+    height = max(height, 0.01 * h)
+    room = end - top - height - lip
+    amount = min(amount, room / 1.8)                 # below that the skin under the lip would fold over
+    if amount <= 0.05:
+        return new
+    fade = min(room, max(4 * amount, 0.09 * h))
+    side = width / 2 + 0.06 * w
+    y1, y2 = max(0, math.floor(top)), min(h, math.ceil(top + height + lip + fade + amount) + 1)
+    x1, x2 = max(0, math.floor(middle - side)), min(w, math.ceil(middle + side) + 1)
+    xs, ys = np.meshgrid(np.arange(x1, x2, dtype=np.float32), np.arange(y1, y2, dtype=np.float32))
+    down = np.arange(0, height + lip + fade + 2, 0.5)
+    move = np.where(down < height, amount * down / height, np.where(down < height + lip, amount,
+                    amount * 0.5 * (1 + np.cos(np.pi * np.clip((down - height - lip) / fade, 0, 1)))))
+    share = np.cos(np.clip((xs[0] - middle) / side, -1, 1) * np.pi / 2) ** 2
+    # Where each spot comes from. Every column only ever moves down and never folds, so it can be read backward exactly.
+    want = ys[:, 0] - top
+    come = np.stack([np.where((want > 0) & (want < down[-1]), np.interp(want, down + k * move, down), want) for k in share], axis=1)
+    out = new.copy()
+    out[y1:y2, x1:x2] = cv2.remap(new, xs, (come + top).astype(np.float32), cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
     return out

@@ -17,6 +17,8 @@ import numpy as np
 from . import VERSION, RunnerError, face, sound, video
 
 JAW_ROOM = 0.0
+MOST_OPEN = 0.1
+PAINTED = "painted faces.tmp"
 MOST_STRENGTH = 1.3
 SHEET, MASTER, WATCH, RECORD = "marked faces.png", "new mouth - lossless.mkv", "new mouth - to watch.mp4", "record.json"
 
@@ -127,7 +129,7 @@ class Results:
 
 def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shift_ms=0.0, batch=4, lowest=0.6,
          song=None, engine=None, half=None, look=False, fit=False, strength=1.0, jaw_room=JAW_ROOM,
-         detail=1.0, lead_in=0.0, opening=1.0, log=print) -> dict:
+         detail=1.0, lead_in=0.0, opening=1.0, open_more=0.0, log=print) -> dict:
     began = time.time()
     results = Results(Path(out_dir))
     clip = video.probe(Path(clip_path))
@@ -140,6 +142,8 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
         raise RunnerError(f"--strength must be between 1 and {MOST_STRENGTH}. At 1.5 lips turned white and black holes appeared.")
     if not 0 <= detail <= 1:
         raise RunnerError("--detail must be between 0 and 1.")
+    if not 0 <= open_more <= MOST_OPEN:
+        raise RunnerError(f"--open-more must be between 0 and {MOST_OPEN}.")
     if not 0 <= opening <= 1:
         raise RunnerError("--opening must be between 0 and 1.")
     relaxed, wide = (face.read_named(Path(marks_path), clip.frames, word) for word in ("relaxed", "open"))
@@ -221,8 +225,9 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
 
     with results as folder:
         sheet(clip, boxes, masks, folder / SHEET)
-        writer = video.Writer(folder / MASTER, clip)
         waiting: list[tuple[int, np.ndarray]] = []
+        painted = np.memmap(folder / PAINTED, np.uint8, "w+", shape=(clip.frames, face.SIDE, face.SIDE, 3))
+        found: list = [None] * clip.frames
 
         def finish_waiting():
             faces = [face.crop(p, boxes[i]) for i, p in waiting]
@@ -231,14 +236,16 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
             made = engine.mouths(given, heard[[i for i, _ in waiting]], **more, **shown)
             if len(made) != len(waiting):
                 raise RunnerError(f"The model gave {len(made)} mouths for {len(waiting)} pictures.")
-            for (i, picture), old, mouth, seen in zip(waiting, faces, made, given):
+            for (i, _), mouth, seen in zip(waiting, made, given):
                 if np.abs(mouth.astype(int) - seen).max() <= 1:
                     raise RunnerError(f"The model gave picture {i} back as it was. It made no mouth.")
-                x1, y1, x2, y2 = boxes[i]
-                new = put_back(from_side(mouth, x2 - x1, y2 - y1), [old, *(lent[k] for k, _ in shares[i])], [1.0, *(v for _, v in shares[i])])
-                writer.add(face.blend(picture, new, boxes[i], masks(i)))
+                painted[i] = mouth
+                if open_more:
+                    x1, y1, x2, y2 = boxes[i]
+                    found[i] = face.find_opening(from_side(mouth, x2 - x1, y2 - y1), masks(i))
             waiting.clear()
 
+        writer = None
         try:
             for i, picture in enumerate(video.read_frames(clip)):
                 waiting.append((i, picture))
@@ -248,10 +255,29 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
                         log(f"  {i + 1} of {clip.frames}")
             if waiting:
                 finish_waiting()
+            wider_by = [None] * clip.frames
+            if open_more:
+                full = sound.fullness(voice, clip.frames, clip.fps, shift_ms, lead_in)
+                wider_by = face.plan_opening(found, boxes, spots, full, open_more, float(clip.fps))
+            writer = video.Writer(folder / MASTER, clip)
+            for i, picture in enumerate(video.read_frames(clip)):
+                x1, y1, x2, y2 = boxes[i]
+                new = from_side(np.array(painted[i]), x2 - x1, y2 - y1)
+                leave = None
+                if wider_by[i]:
+                    leave = face.inside_mouth(new.shape, *wider_by[i])
+                    new = face.open_mouth(new, *wider_by[i], end=areas[i][3] * (y2 - y1))
+                new = put_back(new, [face.crop(picture, boxes[i]), *(lent[k] for k, _ in shares[i])], [1.0, *(v for _, v in shares[i])], leave)
+                writer.add(face.blend(picture, new, boxes[i], masks(i)))
             writer.close()
         except BaseException:
-            writer.stop()
+            if writer:
+                writer.stop()
             raise
+        finally:
+            painted._mmap.close()
+            del painted
+            (folder / PAINTED).unlink()
         log("Checking that nothing outside the mouth area changed...")
         checked = check_master(clip, folder / MASTER, boxes, masks)
         video.viewing_copy(folder / MASTER, clip, Path(song) if song else None, folder / WATCH)
@@ -266,6 +292,7 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
             "marks_sha256": video.digest(Path(marks_path)), "mouth_area": kind, "shift_ms": shift_ms, "strength": strength,
             "jaw_room": jaw_room, "detail": detail, "example_for_each_picture": [[[k, round(v, 3)] for k, v in some] for some in shares] if relaxed else "none named",
             "opening": opening if wide else "no open picture named", "opening_for_each_picture": [round(float(v), 3) for v in opened] if wide else [],
+            "open_more": open_more, "opened_wider_by_spots": [round(k[4], 1) if k else 0 for k in wider_by] if open_more else [],
             "old_mouth_opening": [round(float(v), 3) for v in old_open] if wide else [],
             "old_mouth_kept": [list(k) for k in keep], "old_mouth_may_fit": [list(k) for k in fits],
             "jaw_area_share": [round(float(v), 3) for v in wider] if any(m.jaw for m in marks) else [],
@@ -292,6 +319,8 @@ def main(argv=None) -> int:
     p.add_argument("--jaw-room", type=float, default=JAW_ROOM, help="0 to 0.3: more room below the chin; may open the mouth more")
     p.add_argument("--detail", type=float, default=1.0, help="0 to 1: how much of the beard and brush strokes is put back")
     p.add_argument("--opening", type=float, default=1.0, help='0 to 1: how far loud notes may go toward the "open" pictures')
+    p.add_argument("--open-more", type=float, default=0.0, help="0 to 0.1: open the painted mouth further on loud notes; 0.06 is a "
+                   "good start. It stretches the mouth and nothing else")
     p.add_argument("--strength", type=float, default=1.0, help="an experiment, up to 1.3; not recommended")
     p.add_argument("--shift-ms", type=float, default=0.0, help="plus: the mouth comes earlier; minus: later")
     p.add_argument("--lead-in", type=float, default=0.0, help="the voice file begins this many seconds before the clip")
@@ -304,7 +333,7 @@ def main(argv=None) -> int:
     try:
         make(a.clip, a.voice, a.marks, a.output, a.models, kind=a.area, shift_ms=a.shift_ms, batch=a.batch, fit=a.fit,
              lowest=a.lowest_match, song=a.song, half=False if a.full_precision else None, look=a.look, strength=a.strength,
-             jaw_room=a.jaw_room, detail=a.detail, lead_in=a.lead_in, opening=a.opening)
+             jaw_room=a.jaw_room, detail=a.detail, lead_in=a.lead_in, opening=a.opening, open_more=a.open_more)
     except (RunnerError, RuntimeError, OSError) as exc:
         print(f"PROBLEM: {exc}", file=sys.stderr)
         return 2
