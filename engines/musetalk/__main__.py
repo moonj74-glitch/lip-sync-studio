@@ -26,14 +26,14 @@ def plan(clip: video.Clip, marks, lowest: float):
     follower = face.Follower(marks, lowest)
     for i, picture in enumerate(video.read_frames(clip)):
         follower.add(i, picture)
-    return face.steady(follower.spots), follower.spots
+    return face.steady(follower.spots, {m.frame for m in marks}), follower.spots
 
 
 class Masks:
     """The soft area for every picture. Made once for each size and place."""
 
-    def __init__(self, boxes, areas, share):
-        self.boxes, self.areas, self.share, self.kept = boxes, areas, share, {}
+    def __init__(self, boxes, areas, share, free=None):
+        self.boxes, self.areas, self.share, self.free, self.kept = boxes, areas, share, free, {}
 
     def __call__(self, i: int) -> np.ndarray:
         x1, y1, x2, y2 = self.boxes[i]
@@ -42,7 +42,13 @@ class Masks:
             if len(self.kept) > 200:
                 self.kept.clear()
             self.kept[key] = face.soft_mask(*key)
-        return self.kept[key] * np.float32(self.share[i])
+        mask = self.kept[key] * np.float32(self.share[i])
+        if self.free is None:
+            return mask
+        h, w = self.free.shape
+        a, b, c, d = max(0, x1), max(0, y1), min(w, x2), min(h, y2)
+        mask[b - y1:d - y1, a - x1:c - x1] *= self.free[b:d, a:c]
+        return mask
 
 
 def sheet(clip: video.Clip, boxes, masks, path: Path, count: int = 9) -> None:
@@ -144,6 +150,9 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
         raise RunnerError(f"Picture {min(set(relaxed) & set(wide))} is named as relaxed and as open. It can only be one.")
     if any(m.jaw for m in marks) and not wide:
         raise RunnerError('A "jaw" area needs "relaxed" and "open" pictures. They show when a mouth is open.')
+    free = face.read_protect(Path(marks_path), clip.width, clip.height)
+    if not (isinstance(lowest, (int, float)) and 0 < lowest <= 1):
+        raise RunnerError("--lowest-match must be above 0 and at most 1.")
     if batch < 1:
         raise RunnerError("--batch must be 1 or more.")
     seconds = Fraction(clip.frames) / clip.fps
@@ -179,11 +188,18 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
         if wide:
             calm, ajar = shares, face.choose_examples(spots, poses, wide)
             opened = sound.fullness(voice, clip.frames, clip.fps, shift_ms, lead_in) * opening
+            opened = np.where([bool(k) for k in ajar], opened, 0.0)
+            starts = [i for i, s in enumerate(spots) if s.begins] + [clip.frames]
+            for a, b in zip(starts, starts[1:]):
+                have = [bool(m.jaw) for m in marks if a <= m.frame < b]
+                if any(have) and not (all(have) and ajar[a]):
+                    raise RunnerError(f'The shot that begins at picture {a} has a "jaw" area on some marks only, or no "open" picture. '
+                                      "Every mark of that shot needs one, and the shot needs its own pictures.")
             shares = face.mix_examples(spots, calm, ajar, opened)
             old_open = face.old_opening(lowers, calm, ajar)
             wider = face.wider_area(spots, old_open, opened)
-    areas = face.areas(marks, spots, kind, wider)
-    masks = Masks(boxes, areas, face.new_share(spots, keep))
+    areas = face.areas(marks, spots, kind, boxes, wider)
+    masks = Masks(boxes, areas, face.new_share(spots, keep), free)
     fits = face.fitting(old_open, opened, spots) if wide else []
     if fits:
         log("The old mouth is open on loud notes here; look whether it can stay (\"keep\"): " + ", ".join(f"{a} to {b}" for a, b in fits))
@@ -211,12 +227,15 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
         def finish_waiting():
             faces = [face.crop(p, boxes[i]) for i, p in waiting]
             shown = {"examples": [[(k, to_side(lent[k]), share) for k, share in shares[i]] for i, _ in waiting]} if relaxed else {}
-            made = engine.mouths([to_side(f) for f in faces], heard[[i for i, _ in waiting]], **more, **shown)
+            given = [to_side(f) for f in faces]
+            made = engine.mouths(given, heard[[i for i, _ in waiting]], **more, **shown)
             if len(made) != len(waiting):
                 raise RunnerError(f"The model gave {len(made)} mouths for {len(waiting)} pictures.")
-            for (i, picture), old, mouth in zip(waiting, faces, made):
+            for (i, picture), old, mouth, seen in zip(waiting, faces, made, given):
+                if np.abs(mouth.astype(int) - seen).max() <= 1:
+                    raise RunnerError(f"The model gave picture {i} back as it was. It made no mouth.")
                 x1, y1, x2, y2 = boxes[i]
-                new = put_back(from_side(mouth, x2 - x1, y2 - y1), [old, *(lent[k] for k, _ in shares[i])])
+                new = put_back(from_side(mouth, x2 - x1, y2 - y1), [old, *(lent[k] for k, _ in shares[i])], [1.0, *(v for _, v in shares[i])])
                 writer.add(face.blend(picture, new, boxes[i], masks(i)))
             waiting.clear()
 

@@ -1,8 +1,8 @@
-# MuseTalk runner (0.7.0, test version)
+# MuseTalk runner (0.8.0, test version)
 
 Gives a singing face in a finished video clip a new mouth that follows the voice. For comparing with the paid lip-sync services. It is separate from the drawn-mouth route in `lipsync` and changes nothing there.
 
-**State, 2026-12-29:** 0.3.0 ran with the real model on Jason's PC (RTX 4070 Laptop, 8 GB) on three shots, 53 to 87 seconds for 3 to 6 seconds of video, 2.3 GB of graphics memory. Good on a face seen from the front. Weak where the old mouth was wide open: the old jaw stayed under the new mouth. 0.4.0 ran on the same shots and was better on two of the three; loud notes still opened too little. 0.5.0 is made for that ("open" pictures), and 0.6.0 lets the area over the chin grow by itself while a mouth is open; on Jason's three real shots they did not make a better mouth: a little wider, with rougher lips. The model has a small opening of its own. 0.7.0 puts ten seconds of silence in front of the voice, which opened the first pictures about a third wider on the painting (six starting points), and can keep the old mouth where it already fits. Neither has run on a real shot yet. Whether it is good enough: Jason decides by eye.
+**State, 2026-12-29:** 0.3.0 ran with the real model on Jason's PC (RTX 4070 Laptop, 8 GB) on three shots, 53 to 87 seconds for 3 to 6 seconds of video, 2.3 GB of graphics memory. Good on a face seen from the front. Weak where the old mouth was wide open: the old jaw stayed under the new mouth. 0.4.0 ran on the same shots and was better on two of the three; loud notes still opened too little. 0.5.0 is made for that ("open" pictures), and 0.6.0 lets the area over the chin grow by itself while a mouth is open; on Jason's three real shots they did not make a better mouth: a little wider, with rougher lips. The model has a small opening of its own. 0.7.0 puts ten seconds of silence in front of the voice, which opened the first pictures about a third wider on the painting (six starting points), and can keep the old mouth where it already fits. Neither has run on a real shot yet. 0.8.0 repairs the faults Perplexity found in 0.6.0 and can protect a microphone. Whether it is good enough: Jason decides by eye.
 
 ## What it uses
 
@@ -52,6 +52,8 @@ FFmpeg 5.1 or newer is needed; it is found the same way as for Lip Sync Studio. 
    The model copies how far the mouth is open mostly from its example, not from the voice. With closed examples only, loud notes stay nearly shut; with an open one alone, the mouth hangs open in silence. With both, the runner moves between them as the voice swells and fades. Choose a natural singing "ah" with clean lips and teeth and nothing in front of it, held like the relaxed pictures, not the widest shout. Every shot with an open picture needs a relaxed one too. The marked mouth area must have room for the open mouth. `--opening 0.7` makes it open less. How open it asked for in every picture is in the record. It follows how strong the voice is where open vowels are strong; it does not read words.
 
    On a turned face, also say where the mouth is, so only that part changes: `"mouth": [540, 340, 690, 445]` (left, top, right, bottom of the part that may change, in picture spots). It must be below the nose line and inside the face square; if not, the message says the most it can be. Make it a little larger than the open mouth.
+
+   **Protect what stands in front of the face.** `"protect": [[830, 430, 60], [820, 480, 960, 720]]`: a circle (x, y, radius) or a box (left, top, right, bottom), in picture spots. Nothing inside is ever changed, in any picture, with a soft edge of three spots around it. It is for something that stands still, such as a microphone on a stand. The mouth area may then reach past it.
 
    **Keep the old mouth where it already fits.** This model paints small openings. Where the voice is loud and the old mouth is naturally wide open, the old one is often better: `"keep": [[0, 7], [70, 78]]` (first and last picture of every stretch). Those pictures stay exactly as they were, with two mixed pictures on each side. With `"relaxed"` and `"open"` pictures named, the runner says which stretches are worth a look. It cannot read lips, so a person decides, and should begin and end a stretch where the old and the new mouth are about equally open.
 
@@ -116,6 +118,6 @@ The clip, the voice and the song must be the same piece: same beginning, same le
 python -m unittest engines.musetalk.tests.test_runner
 ```
 
-55 tests. The five with tiny models are left out when PyTorch is not installed.
+64 tests. The five with tiny models are left out when PyTorch is not installed.
 
 The model steps in `model.py` follow MuseTalk 1.5, MIT License, Copyright (c) 2024 Tencent Music Entertainment Group.

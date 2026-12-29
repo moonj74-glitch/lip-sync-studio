@@ -47,11 +47,11 @@ class Mark:
         half = (self.chin - self.nose) * (1 + self.room)
         return self.left, self.nose - half, self.right, self.nose + half * (1 + 2 * CHIN_MARGIN)
 
-    def area(self, kind: str, wide: bool = False) -> tuple[float, float, float, float]:
+    def area(self, kind: str, wide: bool = False, box=None) -> tuple[float, float, float, float]:
         part = self.jaw if wide and self.jaw else self.mouth
         if part is None:
             return AREAS[kind]
-        x1, y1, x2, y2 = self.square()
+        x1, y1, x2, y2 = box or self.square()
         a, b, c, d = part
         return (a - x1) / (x2 - x1), (b - y1) / (y2 - y1), (c - x1) / (x2 - x1), (d - y1) / (y2 - y1)
 
@@ -64,8 +64,8 @@ def read_marks(path: Path, width: int, height: int, frames: int, room: float = 0
     except json.JSONDecodeError as exc:
         raise RunnerError(f"{Path(path).name} has a typo near line {exc.lineno}: {exc.msg}") from exc
     rows = data.get("faces") if isinstance(data, dict) else None
-    if isinstance(data, dict) and set(data) - {"faces", "relaxed", "open", "keep", "note"}:
-        raise RunnerError(f"{Path(path).name} has something unknown in it: {', '.join(sorted(set(data) - {'faces', 'relaxed', 'open', 'keep', 'note'}))}.")
+    if isinstance(data, dict) and set(data) - {"faces", "relaxed", "open", "keep", "protect", "note"}:
+        raise RunnerError(f"{Path(path).name} has something unknown in it: {', '.join(sorted(set(data) - {'faces', 'relaxed', 'open', 'keep', 'protect', 'note'}))}.")
     if not isinstance(rows, list) or not rows:
         raise RunnerError(f'{Path(path).name} needs a "faces" list with at least one mark.')
     marks = []
@@ -210,32 +210,32 @@ def _between(result, x, y):
     return float(dx), float(dy)
 
 
-def steady(spots: list[Spot]) -> list[tuple[int, int, int, int]]:
+def steady(spots: list[Spot], marked=()) -> list[tuple[int, int, int, int]]:
     """Takes the shake out of the followed squares without lagging behind a fast nod: each one is taken from a small
-    curve through five pictures, not from their average. Never across a cut."""
+    curve through five pictures, not from their average. Never across a cut. A picture marked by hand stays as marked."""
     curve = np.array([-3, 12, 17, 12, -3]) / 35
     starts = [i for i, s in enumerate(spots) if s.begins] + [len(spots)]
     out = []
     for a, b in zip(starts, starts[1:]):
         block = np.array([s.box for s in spots[a:b]], float)
         for i in range(len(block)):
-            row = curve @ block[i - 2:i + 3] if 2 <= i < len(block) - 2 else block[i]
+            row = curve @ block[i - 2:i + 3] if 2 <= i < len(block) - 2 and a + i not in marked else block[i]
             out.append(tuple(int(v) for v in np.rint(row)))
     return out
 
 
-def areas(marks: list[Mark], spots: list[Spot], kind: str, wider: np.ndarray | None = None) -> list[tuple[float, float, float, float]]:
+def areas(marks: list[Mark], spots: list[Spot], kind: str, boxes, wider: np.ndarray | None = None) -> list[tuple[float, float, float, float]]:
     """The part that may change in every picture. It moves evenly from one mark's to the next one's inside a shot, and
     from the "mouth" to the "jaw" area by `wider` (0 to 1 for each picture)."""
     out = []
     for m, after in zip(marks, [*marks[1:], None]):
         end = after.frame if after else len(spots)
-        here = np.array([m.area(kind), m.area(kind, True)])
-        there = np.array([after.area(kind), after.area(kind, True)]) if after and not spots[after.frame].begins else here
+        here = np.array([m.area(kind, w, boxes[m.frame]) for w in (False, True)])
+        there = np.array([after.area(kind, w, boxes[after.frame]) for w in (False, True)]) if after and not spots[after.frame].begins else here
         for i in range(end - m.frame):
             small, large = here + (there - here) * i / (end - m.frame)
             part = 0.0 if wider is None else float(wider[m.frame + i])
-            out.append(tuple(np.round(small + (large - small) * part, 3).tolist()))
+            out.append(tuple(np.round(small + (large - small) * part, 6).tolist()))
     return out
 
 
@@ -289,7 +289,8 @@ class Detail:
         soft = cv2.GaussianBlur(face, (0, 0), reach)
         return soft, face - soft
 
-    def __call__(self, made: np.ndarray, sources: list[np.ndarray]) -> np.ndarray:
+    def __call__(self, made: np.ndarray, sources: list, shares: list[float] | None = None) -> np.ndarray:
+        """shares: how much each source counts, so an example that is only just coming in does not jump in."""
         if self.amount <= 0:
             return made
         h, w = made.shape[:2]
@@ -297,16 +298,17 @@ class Detail:
         soft, own = self._split(made, reach)
         total = np.full((h, w), 1e-12, np.float32)
         best, fine = np.zeros((h, w), np.float32), np.zeros((h, w, 3), np.float32)
-        for source in sources:
+        for source, share in zip(sources, shares or [1.0] * len(sources)):
+            share = min(1.0, 4 * share)
             if source.shape != made.shape:
                 source = cv2.resize(source, (w, h), interpolation=cv2.INTER_CUBIC)
             its_soft, its_fine = self._split(source, reach)
             away = np.abs(cv2.GaussianBlur(its_soft - soft, (0, 0), reach)).max(axis=2)
             same = np.exp(-(away / self.NEAR) ** 2)
             same = cv2.GaussianBlur(cv2.erode(same, np.ones((3, 3)), iterations=max(1, round(reach))), (0, 0), reach)
-            part = same ** self.SHARP
+            part = same ** self.SHARP * share
             total += part
-            best = np.maximum(best, same)
+            best = np.maximum(best, same * share)
             fine += its_fine * part[..., None]
         put = (best * self.amount)[..., None]
         return np.clip(np.rint(made + (fine / total[..., None] - own) * put), 0, 255).astype(np.uint8)
@@ -318,6 +320,28 @@ def read_named(path: Path, frames: int, word: str) -> list[int]:
     if not isinstance(rows, list) or any(type(r) is not int or not 0 <= r < frames for r in rows):
         raise RunnerError(f'"{word}" is a list of picture numbers from 0 to {frames - 1}.')
     return sorted(set(rows))
+
+
+def read_protect(path: Path, width: int, height: int) -> np.ndarray | None:
+    """What stands still in front of the face, such as a microphone: "protect": [[left, top, right, bottom], ...] or
+    [x, y, radius] for a round one. Gives 0 there, 1 elsewhere and a soft edge of three spots on the outside."""
+    rows = json.loads(Path(path).read_text(encoding="utf-8-sig")).get("protect", [])
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    if not isinstance(rows, list) or not all(isinstance(r, list) and len(r) in (3, 4) and all(map(number, r)) for r in rows):
+        raise RunnerError('"protect" is a list of [left, top, right, bottom] or [x, y, radius].')
+    if not rows:
+        return None
+    y, x = np.mgrid[0:height, 0:width].astype(np.float32)
+    away = np.full((height, width), np.inf, np.float32)
+    for r in rows:
+        if len(r) == 3 and r[2] > 0:
+            here = np.hypot(x - r[0], y - r[1]) - r[2]
+        elif len(r) == 4 and r[0] < r[2] and r[1] < r[3]:
+            here = np.hypot(np.maximum(0, np.maximum(r[0] - x, x - r[2])), np.maximum(0, np.maximum(r[1] - y, y - r[3])))
+        else:
+            raise RunnerError(f'"protect" has a shape that is turned around or has no size: {r}.')
+        away = np.minimum(away, here)
+    return np.clip(away / 3, 0, 1)
 
 
 def read_keep(path: Path, frames: int) -> list[tuple[int, int]]:
@@ -433,10 +457,10 @@ def wider_area(spots: list[Spot], old: np.ndarray, new: np.ndarray) -> np.ndarra
     want = want * want * (3 - 2 * want)
     starts = [i for i, s in enumerate(spots) if s.begins] + [len(spots)]
     out = np.zeros(len(spots))
-    near = np.exp(-0.5 * (np.arange(-3, 4) / 1.2) ** 2)
+    near = np.exp(-0.5 * (np.arange(-3, 4) / 1.2) ** 2)      # no wider than the seven pictures below, so 1 stays 1
     for a, b in zip(starts, starts[1:]):
-        block = np.pad(want[a:b], 5, mode="edge")
-        most = np.array([block[k - 2:k + 3].max() for k in range(2, len(block) - 2)])      # two pictures more on both sides
+        block = np.pad(want[a:b], 6, mode="edge")
+        most = np.array([block[k - 3:k + 4].max() for k in range(3, len(block) - 3)])      # three pictures more on both sides
         out[a:b] = np.convolve(most, near / near.sum(), "valid")
     return np.clip(out, 0, 1)
 

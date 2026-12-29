@@ -169,12 +169,13 @@ def viewing_copy(master: Path, clip: Clip, sound: Path | None, output: Path) -> 
     even = "pad=ceil(iw/2)*2:ceil(ih/2)*2," if clip.width % 2 or clip.height % 2 else ""
     cmd = [tools.ffmpeg(), "-n", "-v", "error", "-i", str(master)]
     if sound:
-        cmd += ["-i", str(sound), "-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "256k", "-af", "apad"]
+        cmd += ["-i", str(sound), "-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "256k", "-af",
+                f"apad,atrim=end={float(clip.frames / clip.fps):.6f}"]
     else:
         cmd += ["-map", "0:v:0", "-an"]
     cmd += ["-vf", f"{even}scale=out_color_matrix={clip.matrix}:out_range=limited:flags=accurate_rnd+full_chroma_int,format=yuv420p",
             "-c:v", "libx264", "-crf", "14", "-preset", "slow", "-colorspace", tag, "-color_range", "tv",
-            "-frames:v", str(clip.frames), "-t", f"{float(clip.frames / clip.fps):.6f}", "-movflags", "+faststart", str(output)]
+            "-frames:v", str(clip.frames), "-movflags", "+faststart", str(output)]
     tools.run(cmd, "Making the viewing copy")
     made = probe(output)
     if (made.frames, made.fps) != (clip.frames, clip.fps):

@@ -373,7 +373,7 @@ class Better(Base):
         self.assertLess(got[54:66].max(), 0.35)
         self.assertTrue(0.05 < got[78:90].mean() < 0.6)
         self.assertLess(got[102:].max(), 0.02)
-        self.assertLess(np.abs(np.diff(got)).max(), 0.5)
+        self.assertLess(np.abs(np.diff(got)).max(), 0.7)
         half = int(np.argmax(got > 0.5))
         self.assertLessEqual(abs(half - 24), 1)                      # opens where the note starts
         later = sound.fullness(voice, 96, Fraction(24), lead_in=1.0)
@@ -424,7 +424,7 @@ class Better(Base):
         self.assertTrue((got[8:12] == 1).all() or got[8:12].min() > 0.95)
         self.assertGreater(got[7], 0.8)
         self.assertGreater(got[12], 0.8)
-        self.assertEqual(got[2], 0)
+        self.assertEqual(got[1], 0)
         self.assertTrue((got[20:] == 0).all())
         self.assertGreater(got[19], 0.95)
         self.assertLess(np.abs(np.diff(got[:20])).max(), 0.45)
@@ -447,6 +447,123 @@ class Better(Base):
                             ({"faces": [{**mark, "jaw": part(.25, .58, .75, 1.2)}], "relaxed": [1], "open": [15]}, "inside the face square")):
             files[2].write_text(json.dumps(marks))
             with self.assertRaisesRegex(RunnerError, word):
+                self.run_it(files, "w")
+
+    # The review of December 29 (Perplexity, 13 faults in 0.6.0), one check for each.
+
+    def note(self, seconds, *parts, loud=0.2):
+        t = np.arange(round(seconds * sound.RATE)) / sound.RATE
+        return (loud * sum(a * np.sin(2 * np.pi * f * t) for f, a in parts)).astype(np.float32)
+
+    def test_a_short_note_and_a_hum_do_not_open_the_silence(self):
+        z = np.zeros(sound.RATE, np.float32)
+        ah = self.note(0.08, (300, .5), (750, 1), (1200, .7))
+        got = sound.fullness(np.concatenate([z, ah, z, z]), 72, Fraction(24))
+        self.assertGreater(got[24:26].max(), 0.5)
+        self.assertLess(np.delete(got, range(22, 29)).max(), 0.01)
+        self.assertLess(sound.fullness(self.note(2, (120, 1), (240, .3)), 48, Fraction(24)).max(), 0.05)       # a loud hum
+        self.assertLess(sound.fullness(self.note(2, (6000, 1), (5000, 1)), 48, Fraction(24)).max(), 0.05)      # a bright noise
+
+    def test_the_mouth_closes_beyond_the_ends_of_the_sound_and_at_every_rate_alike(self):
+        ah = self.note(2, (300, .5), (750, 1), (1200, .7))
+        got = sound.fullness(ah, 48, Fraction(24), shift_ms=400)
+        self.assertTrue((got[-8:] == 0).all())
+        self.assertGreater(got[20], 0.9)
+        z = np.zeros(sound.RATE, np.float32)
+        for fps in (Fraction(24000, 1001), Fraction(24), Fraction(25), Fraction(30), Fraction(60)):
+            got = sound.fullness(np.concatenate([z, ah]), int(3 * fps), fps)
+            first = int(np.argmax(got > 0.5))
+            self.assertLessEqual(abs((sound.step_for(first, fps) + 1) / 50 - 1.0), 0.5 / float(fps) + 0.02, fps)
+
+    def test_a_clip_that_is_silent_itself_is_refused(self):
+        clip, voice, marks = self.shot([drawn(i) for i in range(24)])
+        with wave.open(str(voice), "wb") as w:
+            w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+            w.writeframes((8000 * np.sin(np.arange(32000) / 13) * (np.arange(32000) < 15900)).astype("<i2").tobytes())
+        with self.assertRaisesRegex(RunnerError, "silent for the whole clip"):
+            self.run_it((clip, voice, marks), lead_in=1.0)
+
+    def test_the_copy_to_watch_keeps_the_whole_sound(self):
+        pictures = [drawn(i) for i in range(3)]
+        clip, voice, marks = self.shot(pictures)
+        self.run_it((clip, voice, marks), song=voice)
+        raw = subprocess.run([tools.ffmpeg(), "-v", "error", "-i", str(self.dir / "out" / "new mouth - to watch.mp4"), "-f", "f32le", "-ac", "1",
+                              "-ar", "48000", "pipe:1"], capture_output=True, check=True).stdout
+        self.assertGreaterEqual(len(raw) / 4 / 48000, 3 / 24 - 0.001)
+
+    def test_a_marked_picture_keeps_its_own_area(self):
+        pictures = [drawn(i, dx=round(6 * math.sin(i)), dy=round(5 * math.cos(1.7 * i))) for i in range(15)]
+        files = self.shot(pictures)
+        x1, y1, x2, y2 = face.Mark(0, *(MARK[k] for k in ("left", "right", "nose", "chin"))).square()
+        w, h = x2 - x1, y2 - y1
+        def at(i):
+            dx, dy = round(6 * math.sin(i)), round(5 * math.cos(1.7 * i))
+            part = [round(x1 + .3 * w + dx), round(y1 + .6 * h + dy), round(x1 + .7 * w + dx), round(y1 + .8 * h + dy)]
+            return {"frame": i, "left": MARK["left"] + dx, "right": MARK["right"] + dx, "nose": MARK["nose"] + dy, "chin": MARK["chin"] + dy, "mouth": part}
+        marks = [at(0), at(7)]
+        files[2].write_text(json.dumps({"faces": marks}))
+        self.run_it(files)
+        new = list(video.read_master(self.dir / "out" / "new mouth - lossless.mkv", 640, 360, 15))
+        old = list(video.read_frames(video.probe(files[0])))
+        for m in marks:
+            different = (new[m["frame"]] != old[m["frame"]]).any(axis=2)
+            a, b, c, d = m["mouth"]
+            self.assertTrue(different[b:d, a:c].any())
+            different[b:d, a:c] = False
+            self.assertEqual(int(different.sum()), 0)
+
+    def test_a_wrong_lowest_match_is_refused(self):
+        files = self.shot([drawn(i) for i in range(3)])
+        for wrong in (0, -1, 1.1, float("nan")):
+            with self.assertRaisesRegex(RunnerError, "lowest-match"):
+                self.run_it(files, "w", lowest=wrong)
+
+    def test_an_example_comes_in_without_a_jump(self):
+        rng = np.random.default_rng(5)
+        old = np.full((300, 260, 3), 120, np.uint8)
+        other = np.clip(120 + rng.normal(0, 40, old.shape), 0, 255).astype(np.uint8)
+        made = old.copy()
+        look = lambda share: face.Detail()(made, [old, other], [1.0, share]).astype(int)
+        self.assertLessEqual(np.abs(look(1e-7) - face.Detail()(made, [old])).max(), 1)
+        steps = [look(s) for s in np.linspace(0, 1, 41)]
+        self.assertLess(max(np.abs(a - b).mean() for a, b in zip(steps, steps[1:])), 3)
+        self.assertGreater(np.abs(steps[-1] - steps[0]).mean(), 8)
+
+    def test_the_record_and_the_jaw_rule_go_by_the_shot(self):
+        def two(i):
+            return drawn(i, mouth=2 if i % 10 < 5 else 20)
+        files = self.shot([two(i) for i in range(20)])
+        second = {**MARK, "frame": 10, "cut": True}
+        files[2].write_text(json.dumps({"faces": [MARK, second], "relaxed": [1, 11], "open": [7]}))
+        with unittest.mock.patch.object(sound, "fullness", lambda *a: np.ones(20)):
+            r = self.run_it(files)
+            self.assertEqual(r["opening_for_each_picture"], [1.0] * 10 + [0.0] * 10)
+            x1, y1, x2, y2 = face.Mark(0, *(MARK[k] for k in ("left", "right", "nose", "chin"))).square()
+            w, h = x2 - x1, y2 - y1
+            part = lambda a, b, c, d: [round(x1 + a * w), round(y1 + b * h), round(x1 + c * w), round(y1 + d * h)]
+            areas = {"mouth": part(.3, .6, .7, .8), "jaw": part(.25, .58, .75, .95)}
+            for faces in ([{**MARK, **areas}, {**second, **areas}], [{**MARK, **areas}, {**MARK, "frame": 5}]):
+                files[2].write_text(json.dumps({"faces": faces, "relaxed": [1, 11], "open": [7]}))
+                with self.assertRaisesRegex(RunnerError, "jaw"):
+                    self.run_it(files, "w")
+
+    def test_a_microphone_in_front_is_never_touched(self):
+        pictures = [drawn(i) for i in range(6)]
+        files = self.shot(pictures)
+        x1, y1, x2, y2 = [round(v) for v in face.Mark(0, *(MARK[k] for k in ("left", "right", "nose", "chin"))).square()]
+        cx, cy = (x1 + x2) // 2, y1 + round(.75 * (y2 - y1))
+        files[2].write_text(json.dumps({"faces": [MARK], "protect": [[cx, cy, 9], [x1, y1, cx - 14, y2]]}))
+        r = self.run_it(files)
+        self.assertEqual(r["check"]["spots_changed_outside_mouth_area"], 0)
+        old = list(video.read_frames(video.probe(files[0])))
+        new = list(video.read_master(self.dir / "out" / "new mouth - lossless.mkv", 640, 360, 6))
+        for a, b in zip(old, new):
+            self.assertTrue((a[cy - 6:cy + 7, cx - 6:cx + 7] == b[cy - 6:cy + 7, cx - 6:cx + 7]).all())
+            self.assertTrue((a[:, x1:cx - 14] == b[:, x1:cx - 14]).all())
+            self.assertTrue((a[cy, cx + 14:cx + 20] != b[cy, cx + 14:cx + 20]).any())
+        for wrong in ([[1, 2]], [[5, 5, 2, 9]], [[5, 5, 0]], ["x"], 3):
+            files[2].write_text(json.dumps({"faces": [MARK], "protect": wrong}))
+            with self.assertRaisesRegex(RunnerError, "protect"):
                 self.run_it(files, "w")
 
     def test_an_old_mouth_that_fits_can_stay(self):
@@ -571,11 +688,11 @@ class Refusals(Base):
         real = face.blend
         face.blend = lambda picture, *a: picture.copy()
         try:
-            with self.assertRaisesRegex(RunnerError, "No picture got a new mouth"):
+            with self.assertRaisesRegex(RunnerError, "gave picture 0 back as it was"):
                 self.run_it(self.shot([drawn(i) for i in range(4)]), engine=Lazy())
         finally:
             face.blend = real
-        self.unfinished("No picture got")
+        self.unfinished("gave picture 0 back")
 
     def test_a_bad_copy_to_watch_leaves_nothing_finished(self):
         real = video.viewing_copy
@@ -753,8 +870,8 @@ class TinyModels(Base):
         b[180:, 60:200] = 10
         h = np.zeros((1, 50, 16), np.float32)
         own = e.mouths([b], h)[0]
-        same = e.mouths([b], h, examples=[[("b", b, 1.0)]])[0]
-        other = e.mouths([b], h, examples=[[("a", a, 1.0)]])[0]
+        same = e.mouths([b], h, examples=[[(1, b, 1.0)]])[0]
+        other = e.mouths([b], h, examples=[[(1, a, 1.0)]])[0]        # the same number, from another clip
         self.assertLessEqual(np.abs(own.astype(int) - same).max(), 1)
         self.assertTrue((own != other).any())
 

@@ -42,23 +42,29 @@ def windows(states: np.ndarray, frames: int, fps: Fraction, shift_ms: float = 0.
 def fullness(voice: np.ndarray, frames: int, fps: Fraction, shift_ms: float = 0.0, lead_in: float = 0.0) -> np.ndarray:
     """For every picture, from 0 (silence, or a sound made with a nearly closed mouth) to 1 (the fullest singing here).
 
-    Only 450 to 3000 Hz counts. An open "ah" is strong there; an "mm", "oo" or a rumble keeps most of its sound below.
-    It compares with the loudest part of this same piece and is smoothed over about a twelfth of a second. It is a rough
-    measure of how open a mouth would be, not a reading of the words."""
+    Three bands tell the sounds apart. An open "ah" is strong from 450 to 3000 Hz. An "mm", a hum or a rumble keeps nearly
+    all its sound below that; an "s" or a cymbal above it. So a loud hum stays closed. The loudness is compared with the
+    loudest singing in this same piece, never with its silence. It is a rough measure of how open a mouth would be, not a
+    reading of the words. Read at the middle of the ten sound steps the model hears for the same picture."""
     hop, size = RATE // 200, RATE // 25
     padded = np.pad(np.asarray(voice, np.float32), (size // 2, size))
     count = len(voice) // hop + 1
     shape = np.hanning(size).astype(np.float32)
-    band = np.fft.rfftfreq(size, 1 / RATE)
-    band = (band >= 450) & (band <= 3000)
-    power = np.array([(np.abs(np.fft.rfft(padded[k * hop:k * hop + size] * shape))[band] ** 2).sum() for k in range(count)])
-    level = 10 * np.log10(power + 1e-9)
-    x = np.clip((level - (np.percentile(level, 95) - 24)) / 20, 0, 1)
+    pitch = np.fft.rfftfreq(size, 1 / RATE)
+    low, open_, high = (pitch >= 60) & (pitch < 450), (pitch >= 450) & (pitch <= 3000), pitch > 3500
+    power = np.empty((count, 3))
+    for k in range(count):
+        heard = np.abs(np.fft.rfft(padded[k * hop:k * hop + size] * shape)) ** 2
+        power[k] = heard[low].sum(), heard[open_].sum(), heard[high].sum()
+    below, level, above = (10 * np.log10(power + 1e-9)).T
+    singing = level[level > level.max() - 30]
+    x = np.clip((level - (np.percentile(singing, 95) - 24)) / 20, 0, 1)
+    x *= np.clip((level - below + 14) / 10, 0, 1) * np.clip((level - above + 6) / 8, 0, 1)
     x = x * x * (3 - 2 * x)
-    near = np.exp(-0.5 * (np.arange(-20, 21) / 6) ** 2)
-    x = np.convolve(np.pad(x, 20, mode="edge"), near / near.sum(), "valid")
-    at = (np.arange(frames) + 0.5) / float(fps) + lead_in + shift_ms / 1000
-    return np.interp(at, np.arange(count) * hop / RATE, x)
+    near = np.exp(-0.5 * (np.arange(-16, 17) / 4) ** 2)          # 20 ms: a quick "p" between two vowels still closes
+    x = np.convolve(np.pad(x, 16), near / near.sum(), "valid")
+    at = np.array([step_for(f, fps, shift_ms, lead_in) + 1 for f in range(frames)]) / STEPS
+    return np.interp(at, np.arange(count) * hop / RATE, x, left=0, right=0)
 
 
 def length(path: Path) -> tuple[float, float]:
@@ -102,6 +108,7 @@ def read_voice(path: Path, seconds: Fraction, fps: Fraction, fit: bool = False,
         raise RunnerError(f"{Path(path).name} has damaged sound in it.")
     if float(np.abs(voice).max()) < 1e-4:
         raise RunnerError(f"{Path(path).name} is silent.")
+    clip_length = round(seconds * RATE)
     _, begins = length(path)
     if abs(begins) > float(1 / fps) / 2:
         raise RunnerError(f"The sound in {Path(path).name} begins {begins:.3f} s into its own file. Save it again as a plain "
@@ -115,6 +122,9 @@ def read_voice(path: Path, seconds: Fraction, fps: Fraction, fit: bool = False,
         seconds = Fraction(lead_in).limit_denominator(48000) + seconds + Fraction(after).limit_denominator(48000)
     else:
         same_length(Path(path).name, len(voice) / RATE, seconds, fps, fit)
+    begin = round(lead_in * RATE)
+    if float(np.abs(voice[begin:begin + clip_length]).max(initial=0)) < 1e-4:
+        raise RunnerError(f"{Path(path).name} is silent for the whole clip. The sound in it lies before or after.")
     want = round(seconds * RATE)
     fitted = np.zeros(want, np.float32)
     fitted[:min(want, len(voice))] = voice[:want]

@@ -7,6 +7,7 @@ a random one near it, as in their training. The same input therefore gives the s
 from __future__ import annotations
 
 import json
+import hashlib
 import math
 from pathlib import Path
 
@@ -106,10 +107,15 @@ class Engine:
             if not some:
                 out.append(self._see([face], False))
                 continue
-            for name, example, _ in some:
+            mixed = []
+            for _, example, share in some:
+                name = hashlib.sha256(example.tobytes()).digest()       # the picture itself, not its number: another clip has a picture 12 too
                 if name not in self.known:
+                    if len(self.known) > 100:
+                        self.known.clear()
                     self.known[name] = self._see([example], False)
-            out.append(sum(self.known[name] * share for name, _, share in some))
+                mixed.append(self.known[name] * share)
+            out.append(sum(mixed))
         return self.torch.cat(out)
 
     def mouths(self, faces: list[np.ndarray], heard: np.ndarray, silence: np.ndarray | None = None,
