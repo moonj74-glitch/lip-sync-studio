@@ -1,0 +1,119 @@
+"""The three model parts, loaded straight from their own files.
+
+The steps follow MuseTalk 1.5 (MIT License, Copyright (c) 2024 Tencent Music Entertainment Group), commit
+69963839c0cdb66f63a6530c98a329dc3015138b, with one change: the picture part gives its most likely value instead of
+a random one near it, as in their training. The same input therefore gives the same mouth every time.
+"""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from . import RunnerError
+from .sound import RATE
+
+SIDE = 256
+FILES = {
+    "main": ("musetalkV15/unet.pth", "musetalkV15/musetalk.json"),
+    "picture": ("sd-vae/config.json",),
+    "sound": ("whisper/config.json", "whisper/preprocessor_config.json"),
+}
+WEIGHTS = {"sd-vae": ("diffusion_pytorch_model.safetensors", "diffusion_pytorch_model.bin"),
+           "whisper": ("model.safetensors", "pytorch_model.bin")}
+
+
+def needed_files(folder: Path) -> list[Path]:
+    """Every model file that will be used. Stops with a plain list if one is missing."""
+    folder = Path(folder)
+    found = [folder / f for group in FILES.values() for f in group]
+    missing = [str(p.relative_to(folder)) for p in found if not p.is_file()]
+    for part, names in WEIGHTS.items():
+        hit = next((folder / part / n for n in names if (folder / part / n).is_file()), None)
+        if hit:
+            found.append(hit)
+        else:
+            missing.append(f"{part}/{names[0]} (or {names[1]})")
+    if missing:
+        raise RunnerError(f"These model files are missing from {folder}: " + ", ".join(missing))
+    return found
+
+
+class Engine:
+    def __init__(self, folder: Path, device: str | None = None, half: bool | None = None):
+        import torch
+        from diffusers import AutoencoderKL, UNet2DConditionModel
+        from transformers import WhisperFeatureExtractor, WhisperModel
+        folder = Path(folder)
+        needed_files(folder)
+        self.torch = torch
+        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        half = (self.device != "cpu") if half is None else half
+        self.kind = torch.float16 if half else torch.float32
+        config = json.loads((folder / "musetalkV15/musetalk.json").read_text(encoding="utf-8"))
+        self.unet = UNet2DConditionModel(**{k: v for k, v in config.items() if not k.startswith("_")})
+        # weights_only: the file may hold numbers, never program code.
+        self.unet.load_state_dict(torch.load(folder / "musetalkV15/unet.pth", map_location="cpu", weights_only=True))
+        self.vae = AutoencoderKL.from_pretrained(folder / "sd-vae", local_files_only=True)
+        self.ears = WhisperModel.from_pretrained(folder / "whisper", local_files_only=True)
+        self.features = WhisperFeatureExtractor.from_pretrained(folder / "whisper", local_files_only=True)
+        for part in (self.unet, self.vae, self.ears):
+            part.to(self.device, self.kind).eval().requires_grad_(False)
+        size = self.unet.config.cross_attention_dim
+        length = 10 * (self.ears.config.encoder_layers + 1)
+        place = torch.arange(length).float()[:, None] * torch.exp(torch.arange(0, size, 2).float() * (-math.log(10000.0) / size))
+        self.order = torch.zeros(length, size)
+        self.order[:, 0::2], self.order[:, 1::2] = torch.sin(place), torch.cos(place)
+        self.order = self.order.to(self.device, self.kind)
+
+    def hear(self, voice: np.ndarray) -> np.ndarray:
+        """steps x layers x size, 50 steps a second, cut to the voice's real length."""
+        torch, parts = self.torch, []
+        with torch.no_grad():
+            for a in range(0, len(voice), 30 * RATE):
+                mel = self.features(voice[a:a + 30 * RATE], sampling_rate=RATE, return_tensors="pt").input_features
+                out = self.ears.encoder(mel.to(self.device, self.kind), output_hidden_states=True).hidden_states
+                parts.append(torch.stack(out, dim=2)[0].float().cpu().numpy())
+        return np.concatenate(parts)[:math.ceil(len(voice) / RATE * 50)]
+
+    def _see(self, faces: list[np.ndarray], half_hidden: bool):
+        torch = self.torch
+        x = torch.from_numpy(np.stack(faces)).permute(0, 3, 1, 2).to(self.device, self.kind) / 127.5 - 1
+        if half_hidden:
+            x[:, :, SIDE // 2:] = -1
+        return self.vae.encode(x).latent_dist.mode() * self.vae.config.scaling_factor
+
+    def mouths(self, faces: list[np.ndarray], heard: np.ndarray) -> list[np.ndarray]:
+        """faces: 256 x 256 pictures. heard: one row of sound for each. Gives the repainted 256 x 256 pictures."""
+        torch = self.torch
+        with torch.no_grad():
+            seen = torch.cat([self._see(faces, True), self._see(faces, False)], dim=1)
+            voice = torch.from_numpy(heard).to(self.device, self.kind) + self.order
+            latent = self.unet(seen, torch.tensor([0], device=self.device), encoder_hidden_states=voice).sample
+            made = self.vae.decode(latent / self.vae.config.scaling_factor).sample.float()
+        if not bool(torch.isfinite(made).all()):
+            raise RunnerError("The model gave damaged pictures (not a number). Run again with --full-precision.")
+        made = ((made / 2 + 0.5).clamp(0, 1) * 255).round().byte().permute(0, 2, 3, 1).cpu().numpy()
+        return list(made)
+
+    def memory(self) -> int | None:
+        return int(self.torch.cuda.max_memory_allocated()) if self.device.startswith("cuda") else None
+
+    def about(self) -> dict:
+        import diffusers
+        import transformers
+        card = self.torch.cuda.get_device_name(0) if self.device.startswith("cuda") else "none"
+        return {"torch": self.torch.__version__, "diffusers": diffusers.__version__, "transformers": transformers.__version__,
+                "device": self.device, "card": card, "numbers": str(self.kind).replace("torch.", "")}
+
+
+def to_side(face: np.ndarray) -> np.ndarray:
+    return cv2.resize(face, (SIDE, SIDE), interpolation=cv2.INTER_LANCZOS4)
+
+
+def from_side(face: np.ndarray, width: int, height: int) -> np.ndarray:
+    small = width * height < SIDE * SIDE
+    return cv2.resize(face, (width, height), interpolation=cv2.INTER_AREA if small else cv2.INTER_CUBIC)

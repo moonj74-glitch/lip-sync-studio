@@ -1,0 +1,7 @@
+numpy
+opencv-python-headless
+torch
+diffusers
+transformers
+accelerate
+safetensors

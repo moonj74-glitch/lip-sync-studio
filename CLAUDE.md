@@ -119,3 +119,9 @@ b. Multiple characters in one shot.
 c. ~~Simple preview UI~~ done in v0.2 as `work\preview.html`. Next step there: drag block edges, waveform strip.
 - Smaller ideas noted while building: eye-only blink overlays instead of a full second picture; per-shot mouth tilt/rotation; ~~batch-run every shot folder~~ (v0.2).
 - From v0.2: tune dip thresholds on a real sung vocal; let the cutter also make `character_blink.png` from a tenth "eyes closed" picture; a lyric-aligned planned-cue route (TOOL BOOK v2 notes planned cues closed 18/18 M/B/P frames vs Rhubarb 7/18 on synthetic material) once word timings are available.
+
+## MuseTalk runner, test version (2026-12-29, Claude, Opus 5.6, branch claude/20261229-musetalk-runner, not merged)
+
+- New folder `engines/musetalk`, for the head-to-head Jason asked for on Dec 29: a new mouth on a finished video clip, using only MuseTalk 1.5, sd-vae-ft-mse and whisper-tiny. Nothing in `lipsync` was changed. See `engines/musetalk/README.md`.
+- Why its own runner: MuseTalk's script is 40 ms off at 24 pictures a second, drifts at 23.976, plays pictures backward when the sound is longer, skips a picture without a face and then misplaces the later ones, compresses the whole picture twice, and needs three parts whose terms are unclear or unchecked.
+- Tested: 24 tests with drawn faces and tiny untrained models. NOT tested: the real model, any real clip, Windows, a graphics card, how the mouth looks.
