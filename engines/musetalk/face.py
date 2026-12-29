@@ -19,6 +19,7 @@ import numpy as np
 from . import RunnerError
 
 FIELDS = ("left", "right", "nose", "chin")
+SIDE = 256                  # the model's own picture size
 CHIN_MARGIN = 10 / 300      # the original adds 10 pixels below the chin on a face of about 300
 # The part that may change, as parts of the square: left, top, right, bottom.
 AREAS = {"jaw": (0.10, 0.50, 0.90, 0.985), "mouth": (0.19, 0.56, 0.81, 0.985)}
@@ -34,14 +35,16 @@ class Mark:
     chin: float
     mouth: tuple[float, float, float, float] | None = None     # left, top, right, bottom on the picture
     cut: bool = False                                          # a new shot begins here
+    room: float = 0.0                                          # extra room below the chin for the jaw to drop
 
     def box(self) -> tuple[float, float, float, float]:
         half = self.chin - self.nose
         return self.left, self.nose - half, self.right, self.chin
 
     def square(self) -> tuple[float, float, float, float]:
-        x1, y1, x2, y2 = self.box()
-        return x1, y1, x2, y2 + (y2 - y1) * CHIN_MARGIN
+        """What the model sees. Room for the jaw is added below and above, so the nose stays halfway."""
+        half = (self.chin - self.nose) * (1 + self.room)
+        return self.left, self.nose - half, self.right, self.nose + half * (1 + 2 * CHIN_MARGIN)
 
     def area(self, kind: str) -> tuple[float, float, float, float]:
         if self.mouth is None:
@@ -51,7 +54,7 @@ class Mark:
         return (a - x1) / (x2 - x1), (b - y1) / (y2 - y1), (c - x1) / (x2 - x1), (d - y1) / (y2 - y1)
 
 
-def read_marks(path: Path, width: int, height: int, frames: int) -> list[Mark]:
+def read_marks(path: Path, width: int, height: int, frames: int, room: float = 0.0) -> list[Mark]:
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except FileNotFoundError as exc:
@@ -80,7 +83,7 @@ def read_marks(path: Path, width: int, height: int, frames: int) -> list[Mark]:
             raise RunnerError(f'Mark {n}: "mouth" needs four numbers: left, top, right, bottom.')
         if any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in v + (mouth or [])):
             raise RunnerError(f"Mark {n} has something that is not a number.")
-        m = Mark(frame, *map(float, v), tuple(map(float, mouth)) if mouth else None, cut)
+        m = Mark(frame, *map(float, v), tuple(map(float, mouth)) if mouth else None, cut, room)
         if not (0 <= m.left < m.right <= width and 0 <= m.nose < m.chin <= height):
             raise RunnerError(f"Mark {n} is outside the picture or upside down.")
         if m.right - m.left < 32 or m.chin - m.nose < 16:
@@ -255,6 +258,24 @@ def whole_mask(mask: np.ndarray, box, width: int, height: int) -> np.ndarray:
     a, b, c, d = max(0, x1), max(0, y1), min(width, x2), min(height, y2)
     out[b:d, a:c] = mask[b - y1:d - y1, a - x1:c - x1] > 0
     return out
+
+
+def keep_detail(old: np.ndarray, made: np.ndarray, amount: float = 1.0) -> np.ndarray:
+    """Puts the fine detail of the original (beard, brush strokes, grain) back on the new face.
+
+    The model paints at 256 x 256, so everything finer is lost. Where the new face has nearly the same colors as the old
+    one, once both are blurred, nothing has moved there and the old detail still fits. Where they differ (lips, teeth, a
+    dropped jaw) the new picture stays as the model made it."""
+    if amount <= 0:
+        return made
+    reach = 2.2 * max(old.shape[:2]) / SIDE
+    a, b = old.astype(np.float32), made.astype(np.float32)
+    soft_a, soft_b = cv2.GaussianBlur(a, (0, 0), reach), cv2.GaussianBlur(b, (0, 0), reach)
+    away = np.abs(cv2.GaussianBlur(soft_a - soft_b, (0, 0), reach)).max(axis=2)
+    same = np.exp(-(away / 35) ** 2)
+    same = cv2.erode(same, np.ones((3, 3)), iterations=max(1, round(reach)))
+    same = cv2.GaussianBlur(same, (0, 0), reach)[..., None] * min(1.0, amount)
+    return np.clip(np.rint(b + ((a - soft_a) - (b - soft_b)) * same), 0, 255).astype(np.uint8)
 
 
 def blend(picture: np.ndarray, made: np.ndarray, box, mask: np.ndarray) -> np.ndarray:

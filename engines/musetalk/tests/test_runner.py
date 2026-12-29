@@ -102,6 +102,7 @@ class Base(unittest.TestCase):
         return clip, voice, m
 
     def run_it(self, files, out="out", engine=None, **kw):
+        kw = {"jaw_room": 0, "detail": 0, **kw}
         return make(*files, self.dir / out, self.dir / "none", engine=engine or Pretend(), log=lambda *_: None, **kw)
 
 
@@ -284,6 +285,46 @@ def uneven(path, expression, rate="25", base="1/1000", count=25):
                     str(path)], check=True)
 
 
+class Better(Base):
+    """What the first runs with the real model asked for."""
+    def test_room_for_the_jaw_keeps_the_nose_halfway(self):
+        a, b = face.Mark(0, 240, 380, 180, 260), face.Mark(0, 240, 380, 180, 260, room=0.25)
+        self.assertEqual(a.square()[:3], (240, 100, 380))
+        x1, y1, x2, y2 = b.square()
+        self.assertEqual((x1, y1, x2), (240, 80, 380))
+        self.assertAlmostEqual(y2, 180 + 100 * (1 + 20 / 300))
+        self.assertEqual(a.box(), b.box())      # following does not depend on it
+
+    def test_beard_stays_sharp_and_a_new_mouth_stays_new(self):
+        rng = np.random.default_rng(2)
+        old = np.full((400, 340, 3), (150, 110, 80), np.uint8)
+        for _ in range(4000):
+            x, y = rng.integers(0, 330), rng.integers(200, 380)
+            cv2.line(old, (int(x), int(y)), (int(x + 3), int(y + 12)), (60, 40, 30), 1, cv2.LINE_AA)
+        made = cv2.GaussianBlur(old, (0, 0), 6)
+        cv2.ellipse(made, (170, 280), (60, 30), 0, 0, 360, (30, 5, 5), -1)       # the new open mouth
+        out = face.keep_detail(old, made)
+        def fine(p, part):
+            p = p.astype(np.float32)
+            return float((p - cv2.GaussianBlur(p, (0, 0), 3))[part].std())
+        beard, mouth = np.s_[330:370, 40:300], np.s_[270:290, 140:200]
+        self.assertGreater(fine(out, beard), 0.8 * fine(old, beard))
+        self.assertLess(fine(made, beard), 0.2 * fine(old, beard))
+        self.assertLess(np.abs(out[mouth].astype(int) - made[mouth]).max(), 12)
+        self.assertTrue((face.keep_detail(old, made, 0) == made).all())
+
+    def test_whole_run_with_both_changes_nothing_outside(self):
+        r = self.run_it(self.shot([drawn(i, dx=i) for i in range(20)]), jaw_room=0.12, detail=1)
+        self.assertEqual((r["jaw_room"], r["detail"]), (0.12, 1))
+        self.assertEqual(r["check"]["spots_changed_outside_mouth_area"], 0)
+
+    def test_limits(self):
+        files = self.shot([drawn(i) for i in range(3)])
+        for wrong, name in (({"strength": 1.5}, "strength"), ({"jaw_room": 1}, "jaw-room"), ({"detail": 2}, "detail")):
+            with self.assertRaisesRegex(RunnerError, name):
+                self.run_it(files, **wrong)
+
+
 class PictureTimes(Base):
     def test_same_average_but_early_and_late_pictures(self):
         """GPT's finding of December 29: 25 a second by both rates, but the steps are 30 and 50 ms."""
@@ -324,6 +365,20 @@ class Refusals(Base):
         write_voice(short, 0.25)
         r = self.run_it((files[0], short, files[2]), "s", fit=True)
         self.assertEqual(r["voice"]["seconds_of_silence_added_at_end"], 0.75)
+
+    def test_a_voice_that_begins_earlier(self):
+        clip, _, marks = self.shot([drawn(i) for i in range(24)])
+        long = self.dir / "long.wav"
+        write_voice(long, 5.0)
+        e = Pretend()
+        r = self.run_it((clip, long, marks), engine=e, lead_in=1.5)
+        for f, h in enumerate(e.heard):
+            self.assertEqual(h[4], sound.step_for(f, Fraction(24)) + 75 + 1)     # 1.5 s are 75 steps
+            self.assertTrue((h > 0).all())                                       # no silence before the first picture
+        self.assertEqual((r["voice"]["lead_in_seconds"], r["voice"]["seconds_left_out_at_end"]), (1.5, 0.5))
+        write_voice(long, 2.0)
+        with self.assertRaisesRegex(RunnerError, "are needed"):
+            self.run_it((clip, long, marks), "b", lead_in=1.5)
 
     def test_everything_used_is_in_the_record(self):
         files = self.shot([drawn(i) for i in range(24)])
@@ -503,14 +558,14 @@ class TinyModels(Base):
         side = np.full((256, 256, 3), 128, np.uint8)
         quiet, loud = e.mouths([side, side], heard[[2, 40]])
         self.assertTrue((quiet != loud).any())
-        again = e.mouths([side, side], heard[[2, 40]], silence=heard[2:3], strength=2.0)
+        again = e.mouths([side, side], heard[[2, 40]], silence=heard[2:3], strength=1.5)
         self.assertLessEqual(np.abs(again[0].astype(int) - quiet).max(), 1)        # silence stays silence
         self.assertTrue((again[1] != loud).any())
 
     def test_a_stronger_run_from_start_to_end(self):
         files = self.shot([drawn(i) for i in range(5)])
-        r = make(*files, self.dir / "s", self.build(), strength=1.5, log=lambda *_: None)
-        self.assertEqual((r["strength"], r["check"]["pictures_compared"]), (1.5, 5))
+        r = make(*files, self.dir / "s", self.build(), strength=1.3, log=lambda *_: None)
+        self.assertEqual((r["strength"], r["check"]["pictures_compared"]), (1.3, 5))
 
     def test_a_file_with_code_in_it_is_not_run(self):
         import pickle

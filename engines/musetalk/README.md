@@ -1,8 +1,8 @@
-# MuseTalk runner (0.2.0, test version)
+# MuseTalk runner (0.3.0, test version)
 
 Gives a singing face in a finished video clip a new mouth that follows the voice. For comparing with the paid lip-sync services. It is separate from the drawn-mouth route in `lipsync` and changes nothing there.
 
-**State, 2026-12-29:** 0.1.0 ran with the real model on Jason's PC (RTX 4070 Laptop, 8 GB): about 90 seconds for 4.67 seconds of video, 2.3 GB of graphics memory. The mouth was softer and opened less than in the paid try, and had to be moved by hand to the right place on a turned face. 0.2.0 has that built in and the repairs from GPT's review; it has not yet run with the real model. Whether it is good enough: Jason decides by eye.
+**State, 2026-12-29:** 0.2.0 ran with the real model on Jason's PC (RTX 4070 Laptop, 8 GB) on two shots: 58 to 71 seconds for 3 to 5 seconds of video, 2.3 GB of graphics memory. Clean, but the mouth opens too little on loud notes, and skin and lips are softer than the original. 0.3.0 puts the beard and brush strokes back and can hear the sound before the clip; it was tested with the real model on a public-domain painting only. Whether it is good enough: Jason decides by eye.
 
 ## What it uses
 
@@ -63,7 +63,10 @@ The clip, the voice and the song must be the same piece: same beginning, same le
 | Choice | What it does |
 |---|---|
 | `--area mouth` | Changes less of the lower face where a mark does not say. A `mouth` in the marks is better. |
-| `--strength 1.5` | An experiment for a mouth that opens too little: enlarges what the voice changes, up to 3. Takes longer. Not part of MuseTalk; look closely at the result. |
+| `--detail 0` | Turns off putting back the beard, brush strokes and grain. It is on by default. With it on, a larger mouth area (the whole chin) no longer costs the beard, so the old chin shape can be covered. |
+| `--lead-in 2` | The voice file begins 2 seconds before the clip (and may end later). Use it when a clip begins in the middle of a note: the model then hears what came before. |
+| `--jaw-room 0.12` | More room below the chin. It opened the mouth clearly more on a painting, and not on Hold On 2:56. Try it, do not count on it. Above 0.2 the chin gets longer. |
+| `--strength 1.2` | An experiment, not recommended. At 1.5 and 2 lips turned white and black holes appeared in the mouth, so it stops at 1.3. |
 | `--fit` | Allows a voice or song of another length. The record says what was left out or added. |
 | `--shift-ms 20` | The mouth comes earlier by that much; minus for later. |
 | `--batch 1` | Uses the least memory. |
@@ -92,6 +95,6 @@ The clip, the voice and the song must be the same piece: same beginning, same le
 python -m unittest engines.musetalk.tests.test_runner
 ```
 
-37 tests. The four with tiny models are left out when PyTorch is not installed.
+42 tests. The four with tiny models are left out when PyTorch is not installed.
 
 The model steps in `model.py` follow MuseTalk 1.5, MIT License, Copyright (c) 2024 Tencent Music Entertainment Group.

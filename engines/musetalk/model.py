@@ -14,9 +14,9 @@ import cv2
 import numpy as np
 
 from . import RunnerError
+from .face import SIDE
 from .sound import RATE
 
-SIDE = 256
 FILES = {
     "main": ("musetalkV15/unet.pth", "musetalkV15/musetalk.json"),
     "picture": ("sd-vae/config.json",),
@@ -54,9 +54,12 @@ class Engine:
         half = (self.device != "cpu") if half is None else half
         self.kind = torch.float16 if half else torch.float32
         config = json.loads((folder / "musetalkV15/musetalk.json").read_text(encoding="utf-8"))
-        self.unet = UNet2DConditionModel(**{k: v for k, v in config.items() if not k.startswith("_")})
-        # weights_only: the file may hold numbers, never program code.
-        self.unet.load_state_dict(torch.load(folder / "musetalkV15/unet.pth", map_location="cpu", weights_only=True))
+        # weights_only: the file may hold numbers, never program code. The empty model and mmap keep the big file from
+        # being in memory twice.
+        with torch.device("meta"):
+            self.unet = UNet2DConditionModel(**{k: v for k, v in config.items() if not k.startswith("_")})
+        self.unet.load_state_dict(torch.load(folder / "musetalkV15/unet.pth", map_location="cpu", weights_only=True, mmap=True),
+                                  assign=True)
         self.vae = AutoencoderKL.from_pretrained(folder / "sd-vae", local_files_only=True)
         self.ears = WhisperModel.from_pretrained(folder / "whisper", local_files_only=True)
         self.features = WhisperFeatureExtractor.from_pretrained(folder / "whisper", local_files_only=True)

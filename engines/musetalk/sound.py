@@ -20,18 +20,19 @@ STEPS = 50
 BEFORE, WINDOW = 4, 10
 
 
-def step_for(frame: int, fps: Fraction, shift_ms: float = 0.0) -> int:
+def step_for(frame: int, fps: Fraction, shift_ms: float = 0.0, lead_in: float = 0.0) -> int:
     """The sound step at the moment picture `frame` appears (nearest; halves go up)."""
-    place = Fraction(frame) / fps * STEPS + Fraction(shift_ms).limit_denominator(1000) * STEPS / 1000
+    place = (Fraction(frame) / fps + Fraction(lead_in).limit_denominator(48000)) * STEPS + Fraction(shift_ms).limit_denominator(1000) * STEPS / 1000
     return (2 * place + 1).__floor__() // 2
 
 
-def windows(states: np.ndarray, frames: int, fps: Fraction, shift_ms: float = 0.0) -> np.ndarray:
+def windows(states: np.ndarray, frames: int, fps: Fraction, shift_ms: float = 0.0,
+            lead_in: float = 0.0) -> np.ndarray:
     """states: steps x layers x size. Gives frames x (10 * layers) x size, with silence (zeros) beyond both ends."""
     steps = states.shape[0]
     out = np.zeros((frames, WINDOW) + states.shape[1:], states.dtype)
     for f in range(frames):
-        first = step_for(f, fps, shift_ms) - BEFORE
+        first = step_for(f, fps, shift_ms, lead_in) - BEFORE
         a, b = max(0, first), min(steps, first + WINDOW)
         if b > a:
             out[f, a - first:b - first] = states[a:b]
@@ -61,8 +62,12 @@ def same_length(name: str, seconds: float, clip_seconds: Fraction, fps: Fraction
                           "the song. Cut the same piece, or add --fit to leave out the rest or let it end in silence.")
 
 
-def read_voice(path: Path, seconds: Fraction, fps: Fraction, fit: bool = False) -> tuple[np.ndarray, dict]:
-    """The voice as 16 kHz mono, exactly as long as the clip, and exactly what was done to make it so."""
+def read_voice(path: Path, seconds: Fraction, fps: Fraction, fit: bool = False,
+               lead_in: float = 0.0) -> tuple[np.ndarray, dict]:
+    """The voice as 16 kHz mono, exactly as long as the clip, and exactly what was done to make it so.
+
+    With a lead-in the file begins earlier than the clip and may end later. The model then hears what came before the
+    first picture, which matters when a clip begins in the middle of a note."""
     if not Path(path).is_file():
         raise RunnerError(f"No voice file here: {path}")
     import subprocess
@@ -79,10 +84,18 @@ def read_voice(path: Path, seconds: Fraction, fps: Fraction, fit: bool = False) 
     if abs(begins) > float(1 / fps) / 2:
         raise RunnerError(f"The sound in {Path(path).name} begins {begins:.3f} s into its own file. Save it again as a plain "
                           "WAV that begins at 0.")
-    same_length(Path(path).name, len(voice) / RATE, seconds, fps, fit)
+    if lead_in:
+        if len(voice) / RATE + float(1 / fps) < lead_in + float(seconds) and not fit:
+            raise RunnerError(f"{Path(path).name} is {len(voice) / RATE:.3f} s, but {lead_in:.3f} s before the clip and the clip "
+                              f"itself ({float(seconds):.3f} s) are needed.")
+        # Up to two seconds after the clip are kept as well.
+        after = max(0.0, min(2.0, len(voice) / RATE - lead_in - float(seconds)))
+        seconds = Fraction(lead_in).limit_denominator(48000) + seconds + Fraction(after).limit_denominator(48000)
+    else:
+        same_length(Path(path).name, len(voice) / RATE, seconds, fps, fit)
     want = round(seconds * RATE)
     fitted = np.zeros(want, np.float32)
     fitted[:min(want, len(voice))] = voice[:want]
     return fitted, {"seconds": round(len(voice) / RATE, 6), "starts_in_file_at": begins,
                     "seconds_left_out_at_end": round(max(0, len(voice) - want) / RATE, 6),
-                    "seconds_of_silence_added_at_end": round(max(0, want - len(voice)) / RATE, 6), "fit_was_allowed": fit}
+                    "seconds_of_silence_added_at_end": round(max(0, want - len(voice)) / RATE, 6), "fit_was_allowed": fit, "lead_in_seconds": lead_in}

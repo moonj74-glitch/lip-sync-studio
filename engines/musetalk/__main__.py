@@ -16,6 +16,8 @@ import numpy as np
 
 from . import VERSION, RunnerError, face, sound, video
 
+JAW_ROOM = 0.0
+MOST_STRENGTH = 1.3
 SHEET, MASTER, WATCH, RECORD = "marked faces.png", "new mouth - lossless.mkv", "new mouth - to watch.mp4", "record.json"
 
 
@@ -118,19 +120,26 @@ class Results:
 
 
 def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shift_ms=0.0, batch=4, lowest=0.6,
-         song=None, engine=None, half=None, look=False, fit=False, strength=1.0, log=print) -> dict:
+         song=None, engine=None, half=None, look=False, fit=False, strength=1.0, jaw_room=JAW_ROOM,
+         detail=1.0, lead_in=0.0, log=print) -> dict:
     began = time.time()
     results = Results(Path(out_dir))
     clip = video.probe(Path(clip_path))
-    marks = face.read_marks(Path(marks_path), clip.width, clip.height, clip.frames)
+    if not 0 <= jaw_room <= 0.3:
+        raise RunnerError("--jaw-room must be between 0 and 0.3.")
+    marks = face.read_marks(Path(marks_path), clip.width, clip.height, clip.frames, jaw_room)
     if not -500 <= shift_ms <= 500:
         raise RunnerError("--shift-ms must be between -500 and 500.")
-    if not 1 <= strength <= 3:
-        raise RunnerError("--strength must be between 1 and 3.")
+    if not 1 <= strength <= MOST_STRENGTH:
+        raise RunnerError(f"--strength must be between 1 and {MOST_STRENGTH}. At 1.5 lips turned white and black holes appeared.")
+    if not 0 <= detail <= 1:
+        raise RunnerError("--detail must be between 0 and 1.")
     if batch < 1:
         raise RunnerError("--batch must be 1 or more.")
     seconds = Fraction(clip.frames) / clip.fps
-    voice, heard_from = sound.read_voice(Path(voice_path), seconds, clip.fps, fit)
+    if not 0 <= lead_in <= 20:
+        raise RunnerError("--lead-in must be between 0 and 20 seconds.")
+    voice, heard_from = sound.read_voice(Path(voice_path), seconds, clip.fps, fit, lead_in)
     song_record = None
     if song is not None:
         if not Path(song).is_file():
@@ -155,7 +164,7 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
 
     from .model import Engine, from_side, to_side
     engine = engine or Engine(Path(models), half=half)
-    heard = sound.windows(engine.hear(voice), clip.frames, clip.fps, shift_ms)
+    heard = sound.windows(engine.hear(voice), clip.frames, clip.fps, shift_ms, lead_in)
     more = {}
     if strength != 1:
         quiet = sound.windows(engine.hear(np.zeros(2 * sound.RATE, np.float32)), 48, Fraction(24))
@@ -167,12 +176,14 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
         waiting: list[tuple[int, np.ndarray]] = []
 
         def finish_waiting():
-            made = engine.mouths([to_side(face.crop(p, boxes[i])) for i, p in waiting], heard[[i for i, _ in waiting]], **more)
+            faces = [face.crop(p, boxes[i]) for i, p in waiting]
+            made = engine.mouths([to_side(f) for f in faces], heard[[i for i, _ in waiting]], **more)
             if len(made) != len(waiting):
                 raise RunnerError(f"The model gave {len(made)} mouths for {len(waiting)} pictures.")
-            for (i, picture), mouth in zip(waiting, made):
+            for (i, picture), old, mouth in zip(waiting, faces, made):
                 x1, y1, x2, y2 = boxes[i]
-                writer.add(face.blend(picture, from_side(mouth, x2 - x1, y2 - y1), boxes[i], masks(i)))
+                new = face.keep_detail(old, from_side(mouth, x2 - x1, y2 - y1), detail)
+                writer.add(face.blend(picture, new, boxes[i], masks(i)))
             waiting.clear()
 
         try:
@@ -200,6 +211,7 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
             "voice": {"name": Path(voice_path).name, "sha256": video.digest(Path(voice_path)), **heard_from},
             "song": song_record, "marks": json.loads(Path(marks_path).read_text(encoding="utf-8-sig")),
             "marks_sha256": video.digest(Path(marks_path)), "mouth_area": kind, "shift_ms": shift_ms, "strength": strength,
+            "jaw_room": jaw_room, "detail": detail,
             "batch": batch, "weakest_face_match": weakest, "boxes": [list(b) for b in boxes], "areas": [list(a) for a in areas],
             "check": checked, "seconds_taken": round(time.time() - began, 1), "graphics_memory_bytes": engine.memory(),
             "files": {n: video.digest(folder / n) for n in (MASTER, WATCH, SHEET)},
@@ -220,8 +232,11 @@ def main(argv=None) -> int:
     p.add_argument("--models", default="models", help="folder with musetalkV15, sd-vae and whisper")
     p.add_argument("--song", help="sound for the copy to watch (the kept master is never changed)")
     p.add_argument("--area", choices=tuple(face.AREAS), default="jaw", help="how much may change where a mark does not say")
-    p.add_argument("--strength", type=float, default=1.0, help="an experiment: above 1 (try 1.5) the mouth moves more")
+    p.add_argument("--jaw-room", type=float, default=JAW_ROOM, help="0 to 0.3: more room below the chin; may open the mouth more")
+    p.add_argument("--detail", type=float, default=1.0, help="0 to 1: how much of the beard and brush strokes is put back")
+    p.add_argument("--strength", type=float, default=1.0, help="an experiment, up to 1.3; not recommended")
     p.add_argument("--shift-ms", type=float, default=0.0, help="plus: the mouth comes earlier; minus: later")
+    p.add_argument("--lead-in", type=float, default=0.0, help="the voice file begins this many seconds before the clip")
     p.add_argument("--fit", action="store_true", help="allow a voice or song that is longer or shorter than the clip")
     p.add_argument("--batch", type=int, default=4, help="pictures at a time; use 1 if memory runs out")
     p.add_argument("--lowest-match", type=float, default=0.6, help="stop when the face is found less surely than this")
@@ -230,7 +245,8 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
     try:
         make(a.clip, a.voice, a.marks, a.output, a.models, kind=a.area, shift_ms=a.shift_ms, batch=a.batch, fit=a.fit,
-             lowest=a.lowest_match, song=a.song, half=False if a.full_precision else None, look=a.look, strength=a.strength)
+             lowest=a.lowest_match, song=a.song, half=False if a.full_precision else None, look=a.look, strength=a.strength,
+             jaw_room=a.jaw_room, detail=a.detail, lead_in=a.lead_in)
     except (RunnerError, RuntimeError, OSError) as exc:
         print(f"PROBLEM: {exc}", file=sys.stderr)
         return 2
