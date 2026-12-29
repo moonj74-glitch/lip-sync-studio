@@ -524,7 +524,9 @@ def plan_opening(found: list, boxes, spots: list[Spot], full: np.ndarray, most: 
         at, places = np.arange(b - a), np.array([f if f is not None else (0,) * 4 for f in found[a:b]]) / size
         steady_ = np.array([_smooth(np.interp(at, at[have], places[have, k]), 0.05 * fps) for k in range(4)]).T
         own = np.where(have, places[:, 2], 0)
-        amount = _smooth(most / 2 * full[a:b] * np.clip((own - 0.008) / 0.016, 0, 1), 0.033 * fps) * high
+        asked = most / 2 * full[a:b] * np.clip((own - 0.008) / 0.016, 0, 1)
+        # Smoothing may only take away. Otherwise a single closed picture between two open ones would be pulled open.
+        amount = np.minimum(_smooth(asked, 0.033 * fps), asked) * high
         for i in range(b - a):
             if amount[i] > 0.05:
                 out[a + i] = (*(steady_[i] * size[i]), float(amount[i]))
@@ -540,16 +542,17 @@ def inside_mouth(shape, middle: float, top: float, height: float, width: float, 
     return np.clip((1.25 - r) / 0.25, 0, 1) * min(1.0, amount / (0.008 * h))
 
 
-def open_mouth(new: np.ndarray, middle: float, top: float, height: float, width: float, amount: float, end: float) -> np.ndarray:
+def open_mouth(new: np.ndarray, middle: float, top: float, height: float, width: float, amount: float,
+               end: float) -> tuple[np.ndarray, float]:
     """Lowers the lower lip by `amount` spots and opens the dark between the lips. The upper lip stays. The move fades out
-    below the lip before `end` and to the sides a little past the corners."""
+    below the lip before `end` and to the sides a little past the corners. Also gives how far it really opened."""
     h, w = new.shape[:2]
     lip = 0.045 * h
     height = max(height, 0.01 * h)
     room = end - top - height - lip
     amount = min(amount, room / 1.8)                 # below that the skin under the lip would fold over
     if amount <= 0.05:
-        return new
+        return new, 0.0
     fade = min(room, max(4 * amount, 0.09 * h))
     side = width / 2 + 0.06 * w
     y1, y2 = max(0, math.floor(top)), min(h, math.ceil(top + height + lip + fade + amount) + 1)
@@ -564,4 +567,4 @@ def open_mouth(new: np.ndarray, middle: float, top: float, height: float, width:
     come = np.stack([np.where((want > 0) & (want < down[-1]), np.interp(want, down + k * move, down), want) for k in share], axis=1)
     out = new.copy()
     out[y1:y2, x1:x2] = cv2.remap(new, xs, (come + top).astype(np.float32), cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
-    return out
+    return out, float(amount)

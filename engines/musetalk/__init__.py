@@ -3,7 +3,7 @@
 Only three model parts are used: the MuseTalk 1.5 model, sd-vae-ft-mse and whisper-tiny.
 No face finder and no face-outline file: the face is marked by hand and followed here.
 """
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 
 
 class RunnerError(ValueError):

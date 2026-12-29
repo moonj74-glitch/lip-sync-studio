@@ -588,7 +588,7 @@ class Better(Base):
     def test_opening_moves_the_lower_lip_and_nothing_else(self):
         new, mask = self.painted(10)
         place = face.find_opening(new, mask)
-        got = face.open_mouth(new, *place, 12.0, end=410.0)
+        got, _ = face.open_mouth(new, *place, 12.0, end=410.0)
         again = face.find_opening(got, mask)
         self.assertLess(abs(again[1] - place[1]), 1.5)                # the upper lip stays
         self.assertLess(abs(again[2] - place[2] - 12), 2.5)           # the opening is 12 higher
@@ -599,13 +599,31 @@ class Better(Base):
         self.assertTrue(xs.min() > 85 and xs.max() < 215)             # not the cheeks
         line = got[:, 150].astype(int).sum(axis=1)
         self.assertLessEqual(line.max(), new.astype(int).sum(axis=2).max() + 12)       # nothing new is drawn
-        tight = face.open_mouth(new, *place, 40.0, end=365.0)         # no room: it opens less instead of folding the skin
+        self.assertAlmostEqual(_, 12.0)
+        tight, really = face.open_mouth(new, *place, 40.0, end=365.0)         # no room: it opens less instead of folding the skin
         self.assertLessEqual(np.nonzero((tight != new).any(axis=2))[0].max(), 366)
+        self.assertTrue(0 < really < 20)                              # and says how far it really opened
+
+    def test_a_quick_close_and_a_silence_are_never_pulled_open(self):
+        """GPT's finding of December 29 in 0.9.0: one closed picture between two open ones was opened by 6.5 spots."""
+        spots = [face.Spot((0, 0, 9, 9), 1, i == 0) for i in range(60)]
+        boxes, place = [(0, 0, 300, 440)] * 60, (150.0, 310.0, 21.0, 72.0)
+        get = lambda found, full: np.array([k[4] if k else 0 for k in face.plan_opening(found, boxes, spots, full, 0.06, 24.0)])
+        for long in (1, 2, 3):
+            shut = slice(30, 30 + long)
+            found = [place] * 60
+            found[shut] = [None] * long
+            amount = get(found, np.ones(60))
+            self.assertTrue((amount[shut] == 0).all(), long)
+            self.assertTrue(5 < amount[29] < amount[27] and 5 < amount[30 + long] < amount[33 + long], long)
+            quiet = np.ones(60)
+            quiet[shut] = 0
+            self.assertTrue((get([place] * 60, quiet)[shut] == 0).all(), long)
 
     def test_a_narrow_mouth_opened_far_stays_smooth_inside(self):
         """Found with the real model: opened by more than its own height, the mouth got a light patch in the middle."""
         shade = np.tile(np.linspace(0, 200, 440)[:, None, None], (1, 300, 3)).astype(np.uint8)
-        got = face.open_mouth(shade, 150.0, 300.0, 5.0, 72.0, 14.0, end=410.0).astype(int)
+        got = face.open_mouth(shade, 150.0, 300.0, 5.0, 72.0, 14.0, end=410.0)[0].astype(int)
         steps = np.diff(got[:, :, 0], axis=0)
         self.assertGreaterEqual(steps.min(), -1)                      # it only ever gets lighter downward, as before
         self.assertLessEqual(steps.max(), 3)
@@ -614,7 +632,7 @@ class Better(Base):
     def test_no_old_texture_lands_inside_the_opened_mouth(self):
         new, mask = self.painted(10)
         place = face.find_opening(new, mask)
-        got = face.open_mouth(new, *place, 12.0, end=410.0)
+        got, _ = face.open_mouth(new, *place, 12.0, end=410.0)
         noisy = np.clip(got.astype(int) + np.random.default_rng(2).integers(-25, 26, got.shape), 0, 255).astype(np.uint8)
         leave = face.inside_mouth(got.shape, *place, 12.0)
         with_it, without = face.Detail()(got, [noisy], leave=leave).astype(int), face.Detail()(got, [noisy]).astype(int)
@@ -635,7 +653,7 @@ class Better(Base):
         self.assertTrue((amount[:3] == 0).all() and (amount[30:] == 0).all())
         self.assertAlmostEqual(amount[22], 0.06 / 2 * 440, places=1)
         self.assertGreater(amount[29], 12)                            # full until the cut
-        self.assertLess(amount[15], 1.5)
+        self.assertTrue((amount[14:17] == 0).all())
         self.assertEqual(face.plan_opening([None] * 60, boxes, spots, full, 0.06, 24.0), [None] * 60)
 
     def test_a_whole_run_opened_wider_changes_nothing_outside(self):
@@ -952,7 +970,7 @@ class TinyModels(Base):
             before.append(x[:BEFORE * 16000].copy())
             return S(input_features=torch.from_numpy(np.pad(x, (0, 480000 - len(x)))[None, ::320, None].copy()))
         e.features, e.ears = features, S(encoder=lambda mel, **_: S(hidden_states=(mel,)))
-        voice = np.arange(1, 53 * 16000 + 1, dtype=np.float32)
+        voice = np.repeat(np.arange(53 * 50) % 1999 + 1, 320).astype(np.float32)        # small enough for half-size numbers
         got = e.hear(voice)[:, 0, 0]
         self.assertTrue((got == voice[::320]).all())                 # nothing lost, doubled or moved
         self.assertEqual(len(before), 3)

@@ -255,7 +255,7 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
                         log(f"  {i + 1} of {clip.frames}")
             if waiting:
                 finish_waiting()
-            wider_by = [None] * clip.frames
+            wider_by, opened_by = [None] * clip.frames, [0.0] * clip.frames
             if open_more:
                 full = sound.fullness(voice, clip.frames, clip.fps, shift_ms, lead_in)
                 wider_by = face.plan_opening(found, boxes, spots, full, open_more, float(clip.fps))
@@ -265,8 +265,9 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
                 new = from_side(np.array(painted[i]), x2 - x1, y2 - y1)
                 leave = None
                 if wider_by[i]:
-                    leave = face.inside_mouth(new.shape, *wider_by[i])
-                    new = face.open_mouth(new, *wider_by[i], end=areas[i][3] * (y2 - y1))
+                    *place, asked = wider_by[i]
+                    new, opened_by[i] = face.open_mouth(new, *place, asked, end=areas[i][3] * (y2 - y1))
+                    leave = face.inside_mouth(new.shape, *place, opened_by[i])
                 new = put_back(new, [face.crop(picture, boxes[i]), *(lent[k] for k, _ in shares[i])], [1.0, *(v for _, v in shares[i])], leave)
                 writer.add(face.blend(picture, new, boxes[i], masks(i)))
             writer.close()
@@ -292,7 +293,7 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
             "marks_sha256": video.digest(Path(marks_path)), "mouth_area": kind, "shift_ms": shift_ms, "strength": strength,
             "jaw_room": jaw_room, "detail": detail, "example_for_each_picture": [[[k, round(v, 3)] for k, v in some] for some in shares] if relaxed else "none named",
             "opening": opening if wide else "no open picture named", "opening_for_each_picture": [round(float(v), 3) for v in opened] if wide else [],
-            "open_more": open_more, "opened_wider_by_spots": [round(k[4], 1) if k else 0 for k in wider_by] if open_more else [],
+            "open_more": open_more, "opened_wider_by_spots": [round(k * float(masks.share[i]), 1) for i, k in enumerate(opened_by)] if open_more else [],
             "old_mouth_opening": [round(float(v), 3) for v in old_open] if wide else [],
             "old_mouth_kept": [list(k) for k in keep], "old_mouth_may_fit": [list(k) for k in fits],
             "jaw_area_share": [round(float(v), 3) for v in wider] if any(m.jaw for m in marks) else [],
