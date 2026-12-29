@@ -62,8 +62,8 @@ def read_marks(path: Path, width: int, height: int, frames: int, room: float = 0
     except json.JSONDecodeError as exc:
         raise RunnerError(f"{Path(path).name} has a typo near line {exc.lineno}: {exc.msg}") from exc
     rows = data.get("faces") if isinstance(data, dict) else None
-    if isinstance(data, dict) and set(data) - {"faces", "relaxed", "note"}:
-        raise RunnerError(f"{Path(path).name} has something unknown in it: {', '.join(sorted(set(data) - {'faces', 'relaxed', 'note'}))}.")
+    if isinstance(data, dict) and set(data) - {"faces", "relaxed", "open", "note"}:
+        raise RunnerError(f"{Path(path).name} has something unknown in it: {', '.join(sorted(set(data) - {'faces', 'relaxed', 'open', 'note'}))}.")
     if not isinstance(rows, list) or not rows:
         raise RunnerError(f'{Path(path).name} needs a "faces" list with at least one mark.')
     marks = []
@@ -304,11 +304,11 @@ class Detail:
         return np.clip(np.rint(made + (fine / total[..., None] - own) * put), 0, 255).astype(np.uint8)
 
 
-def read_relaxed(path: Path, frames: int) -> list[int]:
-    """The pictures in which the old mouth is closed or nearly closed, named by a person in the marks file."""
-    rows = json.loads(Path(path).read_text(encoding="utf-8-sig")).get("relaxed", [])
+def read_named(path: Path, frames: int, word: str) -> list[int]:
+    """Pictures a person named in the marks file: "relaxed" (old mouth closed or nearly so) or "open" (well open)."""
+    rows = json.loads(Path(path).read_text(encoding="utf-8-sig")).get(word, [])
     if not isinstance(rows, list) or any(type(r) is not int or not 0 <= r < frames for r in rows):
-        raise RunnerError(f'"relaxed" is a list of picture numbers from 0 to {frames - 1}.')
+        raise RunnerError(f'"{word}" is a list of picture numbers from 0 to {frames - 1}.')
     return sorted(set(rows))
 
 
@@ -341,6 +341,21 @@ def choose_examples(spots: list[Spot], poses: list[np.ndarray], relaxed: list[in
         for i in range(len(picks)):
             near = [picks[min(max(i + d, 0), len(picks) - 1)] for d in range(-(fade // 2), fade - fade // 2)]
             out.append([(r, near.count(r) / len(near)) for r in sorted(set(near))])
+    return out
+
+
+def mix_examples(spots: list[Spot], calm: list, wide: list, opening: np.ndarray) -> list[list[tuple[int, float]]]:
+    """Moves from the relaxed example to the open one by `opening` (0 to 1 for each picture).
+
+    The model copies how far the mouth is open mostly from its example, not from the voice: with a closed example loud notes
+    stay nearly shut, and with an open one the mouth hangs open in silence. So the example has to follow the voice."""
+    out = []
+    for i, (a, b) in enumerate(zip(calm, wide)):
+        if b and not a:
+            shot = max(k for k in range(i + 1) if spots[k].begins)
+            raise RunnerError(f'The shot that begins at picture {shot} has an "open" picture but no "relaxed" one. Name both.')
+        part = float(opening[i]) if b else 0.0
+        out.append([(k, v * (1 - part)) for k, v in a if part < 1] + [(k, v * part) for k, v in b if part > 0])
     return out
 
 

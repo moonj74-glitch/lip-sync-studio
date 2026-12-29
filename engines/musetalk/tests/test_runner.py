@@ -8,6 +8,7 @@ import math
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 import wave
 from fractions import Fraction
 from pathlib import Path
@@ -359,6 +360,54 @@ class Better(Base):
         files[2].write_text(json.dumps({"faces": [MARK], "relaxd": [1]}))
         with self.assertRaisesRegex(RunnerError, "unknown"):
             self.run_it(files, "w")
+
+    def test_fullness_follows_the_open_vowel_not_the_hum(self):
+        t = np.arange(sound.RATE) / sound.RATE
+        def note(formant, loud=1.0):        # a 150 Hz voice, strongest near its formant
+            return loud * sum(np.sin(2 * np.pi * 150 * k * t) * np.exp(-((150 * k - formant) / 250) ** 2) for k in range(1, 20)).astype(np.float32)
+        ah, mm, none = note(800), note(150), np.zeros(sound.RATE, np.float32)
+        voice = np.concatenate([none, ah, mm, ah * 0.1, none]) * 0.2
+        got = sound.fullness(voice, 120, Fraction(24))
+        self.assertLess(got[6:18].max(), 0.02)
+        self.assertGreater(got[30:42].min(), 0.95)
+        self.assertLess(got[54:66].max(), 0.35)
+        self.assertTrue(0.05 < got[78:90].mean() < 0.6)
+        self.assertLess(got[102:].max(), 0.02)
+        self.assertLess(np.abs(np.diff(got)).max(), 0.5)
+        half = int(np.argmax(got > 0.5))
+        self.assertLessEqual(abs(half - 24), 1)                      # opens where the note starts
+        later = sound.fullness(voice, 96, Fraction(24), lead_in=1.0)
+        self.assertLess(np.abs(later - got[24:]).max(), 0.01)        # a lead-in only moves the start
+        self.assertLess(np.abs(sound.fullness(voice, 100, Fraction(24), shift_ms=250) - got[6:106]).max(), 0.01)
+
+    def test_the_example_opens_with_the_voice(self):
+        files = self.shot([drawn(i, mouth=2 if i < 5 else 20) for i in range(16)])
+        files[2].write_text(json.dumps({"faces": [MARK], "relaxed": [1], "open": [9]}))
+        full = np.linspace(0, 1, 16)
+        with unittest.mock.patch.object(sound, "fullness", lambda *a: full):
+            e = Pretend()
+            r = self.run_it(files, engine=e, detail=1)
+            half = Pretend()
+            self.run_it(files, "half", engine=half, opening=0.5)
+        shares = [{name: s for name, _, s in some} for some in e.examples]
+        self.assertEqual((shares[0], shares[15]), ({1: 1}, {9: 1}))
+        for i, s in enumerate(shares):
+            self.assertAlmostEqual(s.get(9, 0), full[i])
+            self.assertAlmostEqual(sum(s.values()), 1)
+        self.assertAlmostEqual({n: s for n, _, s in half.examples[15]}[9], 0.5)
+        self.assertEqual(r["check"]["spots_changed_outside_mouth_area"], 0)
+        self.assertEqual(len(r["opening_for_each_picture"]), 16)
+        for wrong, word in (({"open": [9]}, "relaxed"), ({"relaxed": [9], "open": [9]}, "only be one"), ({"relaxed": [1], "open": [99]}, "open")):
+            files[2].write_text(json.dumps({"faces": [MARK], **wrong}))
+            with self.assertRaisesRegex(RunnerError, word):
+                self.run_it(files, "w")
+
+    def test_open_without_relaxed_in_one_shot_is_refused(self):
+        spots = [face.Spot((0, 0, 9, 9), 1, i in (0, 5)) for i in range(10)]
+        with self.assertRaisesRegex(RunnerError, "picture 5"):
+            face.mix_examples(spots, [[(1, 1.0)]] * 5 + [[]] * 5, [[]] * 5 + [[(7, 1.0)]] * 5, np.ones(10))
+        got = face.mix_examples(spots, [[(1, 1.0)]] * 10, [[]] * 5 + [[(7, 1.0)]] * 5, np.full(10, 0.25))
+        self.assertEqual((got[0], got[9]), ([(1, 1.0)], [(1, 0.75), (7, 0.25)]))
 
     def test_whole_run_with_both_changes_nothing_outside(self):
         r = self.run_it(self.shot([drawn(i, dx=i) for i in range(20)]), jaw_room=0.12, detail=1)

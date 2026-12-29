@@ -41,7 +41,15 @@ FFmpeg 5.1 or newer is needed; it is found the same way as for Lip Sync Studio. 
 {"faces": [ ... ], "relaxed": [12, 59, 97]}
 ```
 
-   These are picture numbers in which the old mouth is closed or nearly closed and nothing is in front of it. The model then takes the look of the lower face from them, not from the wide-open old mouth, and the beard comes from them too. Name one for every way the head is held; the runner picks the most alike and fades between them. With this, let the mouth area take in the whole old chin. If none is named, every picture is its own example, as before.
+   These are picture numbers in which the old mouth is closed or nearly closed (slightly open looked better than shut on one real shot) and nothing is in front of it. The model then takes the look of the lower face from them, not from the wide-open old mouth, and the beard comes from them too. Name one for every way the head is held; the runner picks the most alike and fades between them. With this, let the mouth area take in the whole old chin. If none is named, every picture is its own example, as before.
+
+   **Name one or two pictures with a well open mouth**, so loud notes open properly:
+
+```json
+{"faces": [ ... ], "relaxed": [12, 59, 97], "open": [31, 84]}
+```
+
+   The model copies how far the mouth is open mostly from its example, not from the voice. With closed examples only, loud notes stay nearly shut; with an open one alone, the mouth hangs open in silence. With both, the runner moves between them as the voice swells and fades. Choose a natural singing "ah" with clean lips and teeth and nothing in front of it, held like the relaxed pictures, not the widest shout. Every shot with an open picture needs a relaxed one too. The marked mouth area must have room for the open mouth. `--opening 0.7` makes it open less. How open it asked for in every picture is in the record. It follows how strong the voice is where open vowels are strong; it does not read words.
 
    On a turned face, also say where the mouth is, so only that part changes: `"mouth": [540, 340, 690, 445]` (left, top, right, bottom of the part that may change, in picture spots). It must be below the nose line and inside the face square; if not, the message says the most it can be. Make it a little larger than the open mouth.
 

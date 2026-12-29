@@ -39,6 +39,28 @@ def windows(states: np.ndarray, frames: int, fps: Fraction, shift_ms: float = 0.
     return out.reshape(frames, WINDOW * states.shape[1], states.shape[2])
 
 
+def fullness(voice: np.ndarray, frames: int, fps: Fraction, shift_ms: float = 0.0, lead_in: float = 0.0) -> np.ndarray:
+    """For every picture, from 0 (silence, or a sound made with a nearly closed mouth) to 1 (the fullest singing here).
+
+    Only 450 to 3000 Hz counts. An open "ah" is strong there; an "mm", "oo" or a rumble keeps most of its sound below.
+    It compares with the loudest part of this same piece and is smoothed over about a twelfth of a second. It is a rough
+    measure of how open a mouth would be, not a reading of the words."""
+    hop, size = RATE // 200, RATE // 25
+    padded = np.pad(np.asarray(voice, np.float32), (size // 2, size))
+    count = len(voice) // hop + 1
+    shape = np.hanning(size).astype(np.float32)
+    band = np.fft.rfftfreq(size, 1 / RATE)
+    band = (band >= 450) & (band <= 3000)
+    power = np.array([(np.abs(np.fft.rfft(padded[k * hop:k * hop + size] * shape))[band] ** 2).sum() for k in range(count)])
+    level = 10 * np.log10(power + 1e-9)
+    x = np.clip((level - (np.percentile(level, 95) - 24)) / 20, 0, 1)
+    x = x * x * (3 - 2 * x)
+    near = np.exp(-0.5 * (np.arange(-20, 21) / 6) ** 2)
+    x = np.convolve(np.pad(x, 20, mode="edge"), near / near.sum(), "valid")
+    at = (np.arange(frames) + 0.5) / float(fps) + lead_in + shift_ms / 1000
+    return np.interp(at, np.arange(count) * hop / RATE, x)
+
+
 def length(path: Path) -> tuple[float, float]:
     """How long the sound is and at what time it starts inside its own file, in seconds."""
     import json

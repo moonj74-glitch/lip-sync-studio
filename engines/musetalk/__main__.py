@@ -121,7 +121,7 @@ class Results:
 
 def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shift_ms=0.0, batch=4, lowest=0.6,
          song=None, engine=None, half=None, look=False, fit=False, strength=1.0, jaw_room=JAW_ROOM,
-         detail=1.0, lead_in=0.0, log=print) -> dict:
+         detail=1.0, lead_in=0.0, opening=1.0, log=print) -> dict:
     began = time.time()
     results = Results(Path(out_dir))
     clip = video.probe(Path(clip_path))
@@ -134,6 +134,13 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
         raise RunnerError(f"--strength must be between 1 and {MOST_STRENGTH}. At 1.5 lips turned white and black holes appeared.")
     if not 0 <= detail <= 1:
         raise RunnerError("--detail must be between 0 and 1.")
+    if not 0 <= opening <= 1:
+        raise RunnerError("--opening must be between 0 and 1.")
+    relaxed, wide = (face.read_named(Path(marks_path), clip.frames, word) for word in ("relaxed", "open"))
+    if wide and not relaxed:
+        raise RunnerError('With "open" pictures, "relaxed" ones must be named too.')
+    if set(relaxed) & set(wide):
+        raise RunnerError(f"Picture {min(set(relaxed) & set(wide))} is named as relaxed and as open. It can only be one.")
     if batch < 1:
         raise RunnerError("--batch must be 1 or more.")
     seconds = Fraction(clip.frames) / clip.fps
@@ -170,17 +177,20 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
         quiet = sound.windows(engine.hear(np.zeros(2 * sound.RATE, np.float32)), 48, Fraction(24))
         more = {"silence": quiet[24:25], "strength": strength}
 
-    relaxed = face.read_relaxed(Path(marks_path), clip.frames)
     shares: list = [[] for _ in range(clip.frames)]
     lent: dict[int, np.ndarray] = {}
+    opened = np.zeros(clip.frames)
     if relaxed:
         poses = []
         for i, picture in enumerate(video.read_frames(clip)):
             view = face.crop(picture, boxes[i])
             poses.append(face.pose(view))
-            if i in relaxed:
+            if i in relaxed or i in wide:
                 lent[i] = view
         shares = face.choose_examples(spots, poses, relaxed)
+        if wide:
+            opened = sound.fullness(voice, clip.frames, clip.fps, shift_ms, lead_in) * opening
+            shares = face.mix_examples(spots, shares, face.choose_examples(spots, poses, wide), opened)
     put_back = face.Detail(detail)
 
     with results as folder:
@@ -226,6 +236,7 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
             "song": song_record, "marks": json.loads(Path(marks_path).read_text(encoding="utf-8-sig")),
             "marks_sha256": video.digest(Path(marks_path)), "mouth_area": kind, "shift_ms": shift_ms, "strength": strength,
             "jaw_room": jaw_room, "detail": detail, "example_for_each_picture": [[[k, round(v, 3)] for k, v in some] for some in shares] if relaxed else "none named",
+            "opening": opening if wide else "no open picture named", "opening_for_each_picture": [round(float(v), 3) for v in opened] if wide else [],
             "batch": batch, "weakest_face_match": weakest, "boxes": [list(b) for b in boxes], "areas": [list(a) for a in areas],
             "check": checked, "seconds_taken": round(time.time() - began, 1), "graphics_memory_bytes": engine.memory(),
             "files": {n: video.digest(folder / n) for n in (MASTER, WATCH, SHEET)},
@@ -248,6 +259,7 @@ def main(argv=None) -> int:
     p.add_argument("--area", choices=tuple(face.AREAS), default="jaw", help="how much may change where a mark does not say")
     p.add_argument("--jaw-room", type=float, default=JAW_ROOM, help="0 to 0.3: more room below the chin; may open the mouth more")
     p.add_argument("--detail", type=float, default=1.0, help="0 to 1: how much of the beard and brush strokes is put back")
+    p.add_argument("--opening", type=float, default=1.0, help='0 to 1: how far loud notes may go toward the "open" pictures')
     p.add_argument("--strength", type=float, default=1.0, help="an experiment, up to 1.3; not recommended")
     p.add_argument("--shift-ms", type=float, default=0.0, help="plus: the mouth comes earlier; minus: later")
     p.add_argument("--lead-in", type=float, default=0.0, help="the voice file begins this many seconds before the clip")
@@ -260,7 +272,7 @@ def main(argv=None) -> int:
     try:
         make(a.clip, a.voice, a.marks, a.output, a.models, kind=a.area, shift_ms=a.shift_ms, batch=a.batch, fit=a.fit,
              lowest=a.lowest_match, song=a.song, half=False if a.full_precision else None, look=a.look, strength=a.strength,
-             jaw_room=a.jaw_room, detail=a.detail, lead_in=a.lead_in)
+             jaw_room=a.jaw_room, detail=a.detail, lead_in=a.lead_in, opening=a.opening)
     except (RunnerError, RuntimeError, OSError) as exc:
         print(f"PROBLEM: {exc}", file=sys.stderr)
         return 2
