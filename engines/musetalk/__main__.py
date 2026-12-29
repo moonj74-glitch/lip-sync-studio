@@ -170,6 +170,19 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
         quiet = sound.windows(engine.hear(np.zeros(2 * sound.RATE, np.float32)), 48, Fraction(24))
         more = {"silence": quiet[24:25], "strength": strength}
 
+    relaxed = face.read_relaxed(Path(marks_path), clip.frames)
+    shares: list = [[] for _ in range(clip.frames)]
+    lent: dict[int, np.ndarray] = {}
+    if relaxed:
+        poses = []
+        for i, picture in enumerate(video.read_frames(clip)):
+            view = face.crop(picture, boxes[i])
+            poses.append(face.pose(view))
+            if i in relaxed:
+                lent[i] = view
+        shares = face.choose_examples(spots, poses, relaxed)
+    put_back = face.Detail(detail)
+
     with results as folder:
         sheet(clip, boxes, masks, folder / SHEET)
         writer = video.Writer(folder / MASTER, clip)
@@ -177,12 +190,13 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
 
         def finish_waiting():
             faces = [face.crop(p, boxes[i]) for i, p in waiting]
-            made = engine.mouths([to_side(f) for f in faces], heard[[i for i, _ in waiting]], **more)
+            shown = {"examples": [[(k, to_side(lent[k]), share) for k, share in shares[i]] for i, _ in waiting]} if relaxed else {}
+            made = engine.mouths([to_side(f) for f in faces], heard[[i for i, _ in waiting]], **more, **shown)
             if len(made) != len(waiting):
                 raise RunnerError(f"The model gave {len(made)} mouths for {len(waiting)} pictures.")
             for (i, picture), old, mouth in zip(waiting, faces, made):
                 x1, y1, x2, y2 = boxes[i]
-                new = face.keep_detail(old, from_side(mouth, x2 - x1, y2 - y1), detail)
+                new = put_back(from_side(mouth, x2 - x1, y2 - y1), [old, *(lent[k] for k, _ in shares[i])])
                 writer.add(face.blend(picture, new, boxes[i], masks(i)))
             waiting.clear()
 
@@ -211,7 +225,7 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
             "voice": {"name": Path(voice_path).name, "sha256": video.digest(Path(voice_path)), **heard_from},
             "song": song_record, "marks": json.loads(Path(marks_path).read_text(encoding="utf-8-sig")),
             "marks_sha256": video.digest(Path(marks_path)), "mouth_area": kind, "shift_ms": shift_ms, "strength": strength,
-            "jaw_room": jaw_room, "detail": detail,
+            "jaw_room": jaw_room, "detail": detail, "example_for_each_picture": [[[k, round(v, 3)] for k, v in some] for some in shares] if relaxed else "none named",
             "batch": batch, "weakest_face_match": weakest, "boxes": [list(b) for b in boxes], "areas": [list(a) for a in areas],
             "check": checked, "seconds_taken": round(time.time() - began, 1), "graphics_memory_bytes": engine.memory(),
             "files": {n: video.digest(folder / n) for n in (MASTER, WATCH, SHEET)},

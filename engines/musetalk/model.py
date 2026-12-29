@@ -70,6 +70,7 @@ class Engine:
         place = torch.arange(length).float()[:, None] * torch.exp(torch.arange(0, size, 2).float() * (-math.log(10000.0) / size))
         self.order = torch.zeros(length, size)
         self.order[:, 0::2], self.order[:, 1::2] = torch.sin(place), torch.cos(place)
+        self.known: dict = {}
         self.order = self.order.to(self.device, self.kind)
 
     def hear(self, voice: np.ndarray) -> np.ndarray:
@@ -89,15 +90,32 @@ class Engine:
             x[:, :, SIDE // 2:] = -1
         return self.vae.encode(x).latent_dist.mode() * self.vae.config.scaling_factor
 
+    def _look(self, faces, examples):
+        if not examples or not any(examples):
+            return self._see(faces, False)
+        out = []
+        for face, some in zip(faces, examples):
+            if not some:
+                out.append(self._see([face], False))
+                continue
+            for name, example, _ in some:
+                if name not in self.known:
+                    self.known[name] = self._see([example], False)
+            out.append(sum(self.known[name] * share for name, _, share in some))
+        return self.torch.cat(out)
+
     def mouths(self, faces: list[np.ndarray], heard: np.ndarray, silence: np.ndarray | None = None,
-               strength: float = 1.0) -> list[np.ndarray]:
+               strength: float = 1.0, examples: list | None = None) -> list[np.ndarray]:
         """faces: 256 x 256 pictures. heard: one row of sound for each. Gives the repainted 256 x 256 pictures.
+
+        examples: for each picture a list of (name, 256 x 256 face, share). The model takes the look of the lower face
+        from them instead of from the picture itself, whose old mouth may be wide open.
 
         With a strength above 1 every picture is also made for silence, and the difference the voice makes is
         enlarged by that much before the picture is painted. This is an experiment, not part of MuseTalk."""
         torch = self.torch
         with torch.no_grad():
-            seen = torch.cat([self._see(faces, True), self._see(faces, False)], dim=1)
+            seen = torch.cat([self._see(faces, True), self._look(faces, examples)], dim=1)
             voice = torch.from_numpy(heard).to(self.device, self.kind) + self.order
             zero = torch.tensor([0], device=self.device)
             latent = self.unet(seen, zero, encoder_hidden_states=voice).sample

@@ -62,6 +62,8 @@ def read_marks(path: Path, width: int, height: int, frames: int, room: float = 0
     except json.JSONDecodeError as exc:
         raise RunnerError(f"{Path(path).name} has a typo near line {exc.lineno}: {exc.msg}") from exc
     rows = data.get("faces") if isinstance(data, dict) else None
+    if isinstance(data, dict) and set(data) - {"faces", "relaxed", "note"}:
+        raise RunnerError(f"{Path(path).name} has something unknown in it: {', '.join(sorted(set(data) - {'faces', 'relaxed', 'note'}))}.")
     if not isinstance(rows, list) or not rows:
         raise RunnerError(f'{Path(path).name} needs a "faces" list with at least one mark.')
     marks = []
@@ -260,22 +262,86 @@ def whole_mask(mask: np.ndarray, box, width: int, height: int) -> np.ndarray:
     return out
 
 
-def keep_detail(old: np.ndarray, made: np.ndarray, amount: float = 1.0) -> np.ndarray:
-    """Puts the fine detail of the original (beard, brush strokes, grain) back on the new face.
+class Detail:
+    """Puts fine detail (beard, brush strokes, grain) back on the new face.
 
-    The model paints at 256 x 256, so everything finer is lost. Where the new face has nearly the same colors as the old
-    one, once both are blurred, nothing has moved there and the old detail still fits. Where they differ (lips, teeth, a
-    dropped jaw) the new picture stays as the model made it."""
-    if amount <= 0:
-        return made
-    reach = 2.2 * max(old.shape[:2]) / SIDE
-    a, b = old.astype(np.float32), made.astype(np.float32)
-    soft_a, soft_b = cv2.GaussianBlur(a, (0, 0), reach), cv2.GaussianBlur(b, (0, 0), reach)
-    away = np.abs(cv2.GaussianBlur(soft_a - soft_b, (0, 0), reach)).max(axis=2)
-    same = np.exp(-(away / 35) ** 2)
-    same = cv2.erode(same, np.ones((3, 3)), iterations=max(1, round(reach)))
-    same = cv2.GaussianBlur(same, (0, 0), reach)[..., None] * min(1.0, amount)
-    return np.clip(np.rint(b + ((a - soft_a) - (b - soft_b)) * same), 0, 255).astype(np.uint8)
+    The model paints at 256 x 256, so everything finer is lost. The detail comes from the picture itself and, where one is
+    named, from the picture with the relaxed mouth, laid into the same face square. For every spot the one is used whose
+    blurred colors are nearer to the new face. Where neither is near (lips, teeth, the dark of the mouth) the new face
+    stays as the model made it."""
+    NEAR = 35.0
+    SHARP = 8
+
+    def __init__(self, amount: float = 1.0):
+        self.amount = min(1.0, max(0.0, amount))
+
+    @staticmethod
+    def _split(face: np.ndarray, reach: float):
+        face = face.astype(np.float32)
+        soft = cv2.GaussianBlur(face, (0, 0), reach)
+        return soft, face - soft
+
+    def __call__(self, made: np.ndarray, sources: list[np.ndarray]) -> np.ndarray:
+        if self.amount <= 0:
+            return made
+        h, w = made.shape[:2]
+        reach = 2.2 * max(h, w) / SIDE
+        soft, own = self._split(made, reach)
+        total = np.full((h, w), 1e-12, np.float32)
+        best, fine = np.zeros((h, w), np.float32), np.zeros((h, w, 3), np.float32)
+        for source in sources:
+            if source.shape != made.shape:
+                source = cv2.resize(source, (w, h), interpolation=cv2.INTER_CUBIC)
+            its_soft, its_fine = self._split(source, reach)
+            away = np.abs(cv2.GaussianBlur(its_soft - soft, (0, 0), reach)).max(axis=2)
+            same = np.exp(-(away / self.NEAR) ** 2)
+            same = cv2.GaussianBlur(cv2.erode(same, np.ones((3, 3)), iterations=max(1, round(reach))), (0, 0), reach)
+            part = same ** self.SHARP
+            total += part
+            best = np.maximum(best, same)
+            fine += its_fine * part[..., None]
+        put = (best * self.amount)[..., None]
+        return np.clip(np.rint(made + (fine / total[..., None] - own) * put), 0, 255).astype(np.uint8)
+
+
+def read_relaxed(path: Path, frames: int) -> list[int]:
+    """The pictures in which the old mouth is closed or nearly closed, named by a person in the marks file."""
+    rows = json.loads(Path(path).read_text(encoding="utf-8-sig")).get("relaxed", [])
+    if not isinstance(rows, list) or any(type(r) is not int or not 0 <= r < frames for r in rows):
+        raise RunnerError(f'"relaxed" is a list of picture numbers from 0 to {frames - 1}.')
+    return sorted(set(rows))
+
+
+def pose(face: np.ndarray) -> np.ndarray:
+    """The upper half of the face square, small and even in brightness, for comparing how the head is held."""
+    grey = cv2.cvtColor(face, cv2.COLOR_RGB2GRAY)[:face.shape[0] // 2]
+    grey = cv2.GaussianBlur(cv2.resize(grey, (64, 48), interpolation=cv2.INTER_AREA).astype(np.float32), (0, 0), 1.0)
+    grey -= grey.mean()
+    return grey / (np.linalg.norm(grey) + 1e-6)
+
+
+def choose_examples(spots: list[Spot], poses: list[np.ndarray], relaxed: list[int], margin: float = 0.03,
+                    fade: int = 6) -> list[list[tuple[int, float]]]:
+    """For every picture: which relaxed picture of the same shot the model gets as its example of the lower face, chosen
+    by how alike the head is held. It only changes for a clearly better one, and then fades over a few pictures."""
+    starts = [i for i, s in enumerate(spots) if s.begins] + [len(spots)]
+    out: list[list[tuple[int, float]]] = []
+    for a, b in zip(starts, starts[1:]):
+        some = [r for r in relaxed if a <= r < b]
+        if not some:
+            out += [[] for _ in range(a, b)]
+            continue
+        now, picks = None, []
+        for i in range(a, b):
+            alike = {r: float((poses[i] * poses[r]).sum()) for r in some}
+            best = max(some, key=lambda r: (alike[r], -abs(r - i)))
+            if now is None or alike[best] > alike[now] + margin:
+                now = best
+            picks.append(now)
+        for i in range(len(picks)):
+            near = [picks[min(max(i + d, 0), len(picks) - 1)] for d in range(-(fade // 2), fade - fade // 2)]
+            out.append([(r, near.count(r) / len(near)) for r in sorted(set(near))])
+    return out
 
 
 def blend(picture: np.ndarray, made: np.ndarray, box, mask: np.ndarray) -> np.ndarray:

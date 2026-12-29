@@ -66,13 +66,14 @@ def write_voice(path, seconds, rate=48000, level=0.4):
 class Pretend:
     """Stands in for the model. Its 'sound step k' holds the number k, and it paints the lower half with it."""
     def __init__(self, give=None):
-        self.calls, self.heard, self.give = [], [], give
+        self.calls, self.heard, self.give, self.examples = [], [], give, []
 
     def hear(self, voice):
         n = math.ceil(len(voice) / sound.RATE * 50)
         return np.arange(1, n + 1, dtype=np.float32)[:, None, None]
 
-    def mouths(self, faces, heard, silence=None, strength=1.0):
+    def mouths(self, faces, heard, silence=None, strength=1.0, examples=None):
+        self.examples += examples or []
         self.calls.append(len(faces))
         self.heard += [h[:, 0].copy() for h in heard]
         out = []
@@ -303,7 +304,7 @@ class Better(Base):
             cv2.line(old, (int(x), int(y)), (int(x + 3), int(y + 12)), (60, 40, 30), 1, cv2.LINE_AA)
         made = cv2.GaussianBlur(old, (0, 0), 6)
         cv2.ellipse(made, (170, 280), (60, 30), 0, 0, 360, (30, 5, 5), -1)       # the new open mouth
-        out = face.keep_detail(old, made)
+        out = face.Detail()(made, [old])
         def fine(p, part):
             p = p.astype(np.float32)
             return float((p - cv2.GaussianBlur(p, (0, 0), 3))[part].std())
@@ -311,7 +312,53 @@ class Better(Base):
         self.assertGreater(fine(out, beard), 0.8 * fine(old, beard))
         self.assertLess(fine(made, beard), 0.2 * fine(old, beard))
         self.assertLess(np.abs(out[mouth].astype(int) - made[mouth]).max(), 12)
-        self.assertTrue((face.keep_detail(old, made, 0) == made).all())
+        self.assertTrue((face.Detail(0)(made, [old]) == made).all())
+
+    def test_the_beard_comes_from_the_relaxed_picture_where_the_old_mouth_was_open(self):
+        rng = np.random.default_rng(3)
+        calm = np.full((400, 340, 3), (150, 110, 80), np.uint8)
+        for _ in range(4000):
+            x, y = rng.integers(0, 330), rng.integers(200, 380)
+            cv2.line(calm, (int(x), int(y)), (int(x + 3), int(y + 12)), (60, 40, 30), 1, cv2.LINE_AA)
+        old = calm.copy()
+        cv2.ellipse(old, (170, 300), (80, 60), 0, 0, 360, (20, 5, 5), -1)
+        made = cv2.GaussianBlur(calm, (0, 0), 6)        # the new mouth is closed: beard where the hole was
+        spot = np.s_[290:330, 130:210]
+        fine = lambda p: float((p.astype(np.float32) - cv2.GaussianBlur(p.astype(np.float32), (0, 0), 3))[spot].std())
+        alone, both = face.Detail()(made, [old]), face.Detail()(made, [old, calm])
+        self.assertLess(fine(alone), 0.4 * fine(calm))
+        self.assertGreater(fine(both), 0.7 * fine(calm))
+
+    def test_examples_follow_the_pose_and_fade(self):
+        spots = [face.Spot((0, 0, 9, 9), 1, i in (0, 20)) for i in range(30)]
+        up, down = np.zeros((48, 64), np.float32), np.zeros((48, 64), np.float32)
+        up[0, 0] = down[0, 1] = 1
+        poses = [up] * 10 + [down] * 20
+        got = face.choose_examples(spots, poses, [2, 15])
+        self.assertEqual((got[0], got[4], got[15]), ([(2, 1)], [(2, 1)], [(15, 1)]))
+        self.assertTrue(any(len(g) == 2 for g in got[7:13]))
+        for g in got[:20]:
+            self.assertAlmostEqual(sum(s for _, s in g), 1)
+        self.assertEqual(got[25], [])       # another shot has no relaxed picture: its own pictures are used
+        share = [dict(g).get(15, 0) for g in got[:20]]
+        self.assertLessEqual(max(np.diff(share)), 0.17)
+
+    def test_relaxed_pictures_in_a_whole_run(self):
+        files = self.shot([drawn(i, mouth=2 if i < 5 else 20) for i in range(16)])
+        files[2].write_text(json.dumps({"faces": [MARK], "relaxed": [1, 3]}))
+        e = Pretend()
+        r = self.run_it(files, engine=e, detail=1)
+        self.assertEqual(len(e.examples), 16)
+        self.assertTrue(all(name in (1, 3) for some in e.examples for name, _, _ in some))
+        self.assertEqual(len(r["example_for_each_picture"]), 16)
+        self.assertEqual(r["check"]["spots_changed_outside_mouth_area"], 0)
+        for wrong in ([99], "x", [True]):
+            files[2].write_text(json.dumps({"faces": [MARK], "relaxed": wrong}))
+            with self.assertRaisesRegex(RunnerError, "relaxed"):
+                self.run_it(files, "w")
+        files[2].write_text(json.dumps({"faces": [MARK], "relaxd": [1]}))
+        with self.assertRaisesRegex(RunnerError, "unknown"):
+            self.run_it(files, "w")
 
     def test_whole_run_with_both_changes_nothing_outside(self):
         r = self.run_it(self.shot([drawn(i, dx=i) for i in range(20)]), jaw_room=0.12, detail=1)
@@ -561,6 +608,18 @@ class TinyModels(Base):
         again = e.mouths([side, side], heard[[2, 40]], silence=heard[2:3], strength=1.5)
         self.assertLessEqual(np.abs(again[0].astype(int) - quiet).max(), 1)        # silence stays silence
         self.assertTrue((again[1] != loud).any())
+
+    def test_an_example_changes_the_look_and_its_own_picture_changes_nothing(self):
+        from engines.musetalk.model import Engine
+        e = Engine(self.build())
+        a, b = np.full((256, 256, 3), 120, np.uint8), np.full((256, 256, 3), 120, np.uint8)
+        b[180:, 60:200] = 10
+        h = np.zeros((1, 50, 16), np.float32)
+        own = e.mouths([b], h)[0]
+        same = e.mouths([b], h, examples=[[("b", b, 1.0)]])[0]
+        other = e.mouths([b], h, examples=[[("a", a, 1.0)]])[0]
+        self.assertLessEqual(np.abs(own.astype(int) - same).max(), 1)
+        self.assertTrue((own != other).any())
 
     def test_a_stronger_run_from_start_to_end(self):
         files = self.shot([drawn(i) for i in range(5)])

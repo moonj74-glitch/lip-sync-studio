@@ -1,8 +1,8 @@
-# MuseTalk runner (0.3.0, test version)
+# MuseTalk runner (0.4.0, test version)
 
 Gives a singing face in a finished video clip a new mouth that follows the voice. For comparing with the paid lip-sync services. It is separate from the drawn-mouth route in `lipsync` and changes nothing there.
 
-**State, 2026-12-29:** 0.2.0 ran with the real model on Jason's PC (RTX 4070 Laptop, 8 GB) on two shots: 58 to 71 seconds for 3 to 5 seconds of video, 2.3 GB of graphics memory. Clean, but the mouth opens too little on loud notes, and skin and lips are softer than the original. 0.3.0 puts the beard and brush strokes back and can hear the sound before the clip; it was tested with the real model on a public-domain painting only. Whether it is good enough: Jason decides by eye.
+**State, 2026-12-29:** 0.3.0 ran with the real model on Jason's PC (RTX 4070 Laptop, 8 GB) on three shots, 53 to 87 seconds for 3 to 6 seconds of video, 2.3 GB of graphics memory. Good on a face seen from the front. Weak where the old mouth was wide open: the old jaw stayed under the new mouth. 0.4.0 is made for that; it was tested with the real model on a public-domain painting only. Openings on loud notes can still be too small. Whether it is good enough: Jason decides by eye.
 
 ## What it uses
 
@@ -34,6 +34,14 @@ FFmpeg 5.1 or newer is needed; it is found the same way as for Lip Sync Studio. 
 ```json
 {"faces": [{"frame": 0, "left": 512, "right": 760, "nose": 300, "chin": 452}]}
 ```
+
+   **Name the pictures with a relaxed mouth.** This matters most when the old mouth is sometimes wide open:
+
+```json
+{"faces": [ ... ], "relaxed": [12, 59, 97]}
+```
+
+   These are picture numbers in which the old mouth is closed or nearly closed and nothing is in front of it. The model then takes the look of the lower face from them, not from the wide-open old mouth, and the beard comes from them too. Name one for every way the head is held; the runner picks the most alike and fades between them. With this, let the mouth area take in the whole old chin. If none is named, every picture is its own example, as before.
 
    On a turned face, also say where the mouth is, so only that part changes: `"mouth": [540, 340, 690, 445]` (left, top, right, bottom of the part that may change, in picture spots). It must be below the nose line and inside the face square; if not, the message says the most it can be. Make it a little larger than the open mouth.
 
@@ -95,6 +103,6 @@ The clip, the voice and the song must be the same piece: same beginning, same le
 python -m unittest engines.musetalk.tests.test_runner
 ```
 
-42 tests. The four with tiny models are left out when PyTorch is not installed.
+46 tests. The five with tiny models are left out when PyTorch is not installed.
 
 The model steps in `model.py` follow MuseTalk 1.5, MIT License, Copyright (c) 2024 Tencent Music Entertainment Group.
