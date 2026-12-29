@@ -8,6 +8,7 @@ import argparse
 import json
 import sys
 import time
+from fractions import Fraction
 from pathlib import Path
 
 import cv2
@@ -15,15 +16,34 @@ import numpy as np
 
 from . import VERSION, RunnerError, face, sound, video
 
+SHEET, MASTER, WATCH, RECORD = "marked faces.png", "new mouth - lossless.mkv", "new mouth - to watch.mp4", "record.json"
+
 
 def plan(clip: video.Clip, marks, lowest: float):
     """Follows the face through the whole clip before anything is made, so a lost face costs nothing."""
     follower = face.Follower(marks, lowest)
-    spots = [follower.add(i, picture) for i, picture in enumerate(video.read_frames(clip))]
-    return face.steady(spots), spots
+    for i, picture in enumerate(video.read_frames(clip)):
+        follower.add(i, picture)
+    return face.steady(follower.spots), follower.spots
 
 
-def sheet(clip: video.Clip, boxes, kind: str, path: Path, count: int = 9) -> None:
+class Masks:
+    """The soft area for every picture. Made once for each size and place."""
+
+    def __init__(self, boxes, areas):
+        self.boxes, self.areas, self.kept = boxes, areas, {}
+
+    def __call__(self, i: int) -> np.ndarray:
+        x1, y1, x2, y2 = self.boxes[i]
+        key = (x2 - x1, y2 - y1, self.areas[i])
+        if key not in self.kept:
+            if len(self.kept) > 200:
+                self.kept.clear()
+            self.kept[key] = face.soft_mask(*key)
+        return self.kept[key]
+
+
+def sheet(clip: video.Clip, boxes, masks, path: Path, count: int = 9) -> None:
     """A few pictures with the face square (white), the halfway line (yellow) and the part that may change (green)."""
     wanted = sorted({round(i * (clip.frames - 1) / max(1, count - 1)) for i in range(count)})
     tiles = []
@@ -31,7 +51,7 @@ def sheet(clip: video.Clip, boxes, kind: str, path: Path, count: int = 9) -> Non
         if i not in wanted:
             continue
         shown, (x1, y1, x2, y2) = picture.copy(), boxes[i]
-        area = face.whole_mask(face.soft_mask(x2 - x1, y2 - y1, kind), boxes[i], clip.width, clip.height)
+        area = face.whole_mask(masks(i), boxes[i], clip.width, clip.height)
         shown[area] = (shown[area] * 0.65 + np.array([0, 255, 90]) * 0.35).astype(np.uint8)
         line = max(1, clip.height // 360)
         cv2.rectangle(shown, (x1, y1), (x2 - 1, y2 - 1), (255, 255, 255), line)
@@ -52,127 +72,165 @@ def sheet(clip: video.Clip, boxes, kind: str, path: Path, count: int = 9) -> Non
 
 def check_master(clip: video.Clip, master: Path, boxes, masks) -> dict:
     """Reads the finished file back and compares every picture with the original."""
-    outside, changed, largest = 0, 0, 0
+    outside, same, largest = 0, [], 0
     pairs = zip(video.read_frames(clip), video.read_master(master, clip.width, clip.height, clip.frames), strict=True)
     for i, (old, new) in enumerate(pairs):
         different = (old != new).any(axis=2)
         area = face.whole_mask(masks(i), boxes[i], clip.width, clip.height)
         outside += int((different & ~area).sum())
-        changed += int(different.any())
         largest = max(largest, int(different.sum()))
+        if not different.any():
+            same.append(i)
     if outside:
-        raise RunnerError(f"{outside} spots outside the mouth area changed. The file is not usable: {master.name}")
-    return {"pictures_compared": clip.frames, "spots_changed_outside_mouth_area": 0, "pictures_with_a_new_mouth": changed,
+        raise RunnerError(f"{outside} spots outside the mouth area changed, so this try is not usable.")
+    if len(same) == clip.frames:
+        raise RunnerError("No picture got a new mouth: the result is the same as the clip. That says nothing about the model.")
+    return {"pictures_compared": clip.frames, "spots_changed_outside_mouth_area": 0,
+            "pictures_with_a_new_mouth": clip.frames - len(same), "pictures_left_the_same": same,
             "most_spots_changed_in_one_picture": largest}
 
 
+class Results:
+    """Everything is made in "NAME (unfinished)". It only gets its real name when every check has passed."""
+
+    def __init__(self, folder: Path):
+        self.folder = Path(folder)
+        self.made = self.folder.with_name(self.folder.name + " (unfinished)")
+        for p in (self.folder, self.made):
+            if p.exists():
+                raise RunnerError(f"Refusing to use a folder that already exists: {p}")
+
+    def __enter__(self) -> Path:
+        self.made.mkdir(parents=True)
+        return self.made
+
+    def __exit__(self, kind, problem, _):
+        if kind is None:
+            if self.folder.exists():
+                raise RunnerError(f"{self.folder} appeared while this was running. The finished files are in {self.made}.")
+            self.made.rename(self.folder)
+            return
+        try:
+            (self.made / "NOT FINISHED.txt").write_text(
+                f"This try stopped. Do not use these files.\n{kind.__name__}: {problem}\n", encoding="utf-8")
+        except OSError:
+            pass
+
+
 def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shift_ms=0.0, batch=4, lowest=0.6,
-         song=None, engine=None, half=None, look=False, log=print) -> dict:
+         song=None, engine=None, half=None, look=False, fit=False, strength=1.0, log=print) -> dict:
     began = time.time()
-    out_dir = Path(out_dir)
+    results = Results(Path(out_dir))
     clip = video.probe(Path(clip_path))
     marks = face.read_marks(Path(marks_path), clip.width, clip.height, clip.frames)
     if not -500 <= shift_ms <= 500:
         raise RunnerError("--shift-ms must be between -500 and 500.")
+    if not 1 <= strength <= 3:
+        raise RunnerError("--strength must be between 1 and 3.")
     if batch < 1:
         raise RunnerError("--batch must be 1 or more.")
-    seconds = clip.frames / clip.fps
-    voice, voice_seconds = sound.read_voice(Path(voice_path), seconds)
-    if song is not None and not Path(song).is_file():
-        raise RunnerError(f"No song file here: {song}")
-    if abs(voice_seconds - float(seconds)) > float(1 / clip.fps):
-        log(f"Note: the voice is {voice_seconds:.3f} s and the clip {float(seconds):.3f} s. They must begin at the same "
-            f"moment. {'The rest of the voice is not used.' if voice_seconds > seconds else 'The mouth hears silence at the end.'}")
+    seconds = Fraction(clip.frames) / clip.fps
+    voice, heard_from = sound.read_voice(Path(voice_path), seconds, clip.fps, fit)
+    song_record = None
+    if song is not None:
+        if not Path(song).is_file():
+            raise RunnerError(f"No song file here: {song}")
+        song_seconds, song_begins = sound.length(Path(song))
+        sound.same_length(Path(song).name, song_seconds, seconds, clip.fps, fit)
+        song_record = {"name": Path(song).name, "sha256": video.digest(Path(song)), "seconds": round(song_seconds, 6),
+                       "starts_in_file_at": song_begins, "used_for": "the copy to watch only"}
     used = {}
     if engine is None and not look:
         from . import model
         used = {str(p.relative_to(models)).replace("\\", "/"): video.digest(p) for p in model.needed_files(Path(models))}
-    if out_dir.exists():
-        raise RunnerError(f"Refusing to use a folder that already exists: {out_dir}")
     log(f"{clip.frames} pictures at {clip.fps} a second, {clip.width}x{clip.height}. Following the face...")
     boxes, spots = plan(clip, marks, lowest)
-    out_dir.mkdir(parents=True)
-    sheet(clip, boxes, kind, out_dir / "marked faces.png")
+    areas = face.areas(marks, spots, kind)
+    masks = Masks(boxes, areas)
+    weakest = round(min(s.score for s in spots), 4)
     if look:
-        return {"sheet": str(out_dir / "marked faces.png"), "weakest_match": min(s.score for s in spots)}
+        with results as folder:
+            sheet(clip, boxes, masks, folder / SHEET)
+        return {"sheet": str(results.folder / SHEET), "weakest_match": weakest}
 
     from .model import Engine, from_side, to_side
     engine = engine or Engine(Path(models), half=half)
     heard = sound.windows(engine.hear(voice), clip.frames, clip.fps, shift_ms)
-    kept: dict[tuple, np.ndarray] = {}
+    more = {}
+    if strength != 1:
+        quiet = sound.windows(engine.hear(np.zeros(2 * sound.RATE, np.float32)), 48, Fraction(24))
+        more = {"silence": quiet[24:25], "strength": strength}
 
-    def masks(i):
-        x1, y1, x2, y2 = boxes[i]
-        size = (x2 - x1, y2 - y1)
-        if size not in kept:
-            kept[size] = face.soft_mask(*size, kind)
-        return kept[size]
+    with results as folder:
+        sheet(clip, boxes, masks, folder / SHEET)
+        writer = video.Writer(folder / MASTER, clip)
+        waiting: list[tuple[int, np.ndarray]] = []
 
-    master = out_dir / "new mouth - lossless.mkv"
-    writer = video.Writer(master, clip)
-    waiting: list[tuple[int, np.ndarray]] = []
+        def finish_waiting():
+            made = engine.mouths([to_side(face.crop(p, boxes[i])) for i, p in waiting], heard[[i for i, _ in waiting]], **more)
+            if len(made) != len(waiting):
+                raise RunnerError(f"The model gave {len(made)} mouths for {len(waiting)} pictures.")
+            for (i, picture), mouth in zip(waiting, made):
+                x1, y1, x2, y2 = boxes[i]
+                writer.add(face.blend(picture, from_side(mouth, x2 - x1, y2 - y1), boxes[i], masks(i)))
+            waiting.clear()
 
-    def finish_waiting():
-        made = engine.mouths([to_side(face.crop(p, boxes[i])) for i, p in waiting], heard[[i for i, _ in waiting]])
-        if len(made) != len(waiting):
-            raise RunnerError(f"The model gave {len(made)} mouths for {len(waiting)} pictures.")
-        for (i, picture), mouth in zip(waiting, made):
-            x1, y1, x2, y2 = boxes[i]
-            writer.add(face.blend(picture, from_side(mouth, x2 - x1, y2 - y1), boxes[i], masks(i)))
-        waiting.clear()
-
-    try:
-        for i, picture in enumerate(video.read_frames(clip)):
-            waiting.append((i, picture))
-            if len(waiting) == batch:
+        try:
+            for i, picture in enumerate(video.read_frames(clip)):
+                waiting.append((i, picture))
+                if len(waiting) == batch:
+                    finish_waiting()
+                    if (i + 1) % (batch * 10) == 0:
+                        log(f"  {i + 1} of {clip.frames}")
+            if waiting:
                 finish_waiting()
-                if (i + 1) % (batch * 10) == 0:
-                    log(f"  {i + 1} of {clip.frames}")
-        if waiting:
-            finish_waiting()
-        writer.close()
-    except BaseException:
-        writer.stop()
-        raise
-    log("Checking that nothing outside the mouth area changed...")
-    checked = check_master(clip, master, boxes, masks)
-    watch = out_dir / "new mouth - to watch.mp4"
-    video.viewing_copy(master, clip, Path(song) if song else None, watch)
-    record = {
-        "made_with": f"engines.musetalk {VERSION}", "engine": engine.about(), "models_sha256": used,
-        "clip": {"name": clip.path.name, "sha256": video.digest(clip.path), "pictures": clip.frames, "rate": str(clip.fps),
-                 "size": [clip.width, clip.height], "colors": clip.matrix, "colors_stated_in_file": clip.tagged},
-        "voice": {"name": Path(voice_path).name, "sha256": video.digest(Path(voice_path)), "seconds": round(voice_seconds, 4)},
-        "marks": json.loads(Path(marks_path).read_text(encoding="utf-8-sig")), "mouth_area": kind, "shift_ms": shift_ms,
-        "batch": batch, "weakest_face_match": round(min(s.score for s in spots), 4), "boxes": [list(b) for b in boxes],
-        "check": checked, "seconds_taken": round(time.time() - began, 1), "graphics_memory_bytes": engine.memory(),
-        "files": {p.name: video.digest(p) for p in (master, watch)},
-        "not_checked": "Whether the mouth looks right. A person has to watch it.",
-    }
-    with open(out_dir / "record.json", "x", encoding="utf-8") as f:
-        json.dump(record, f, indent=1)
-    log(f"Done in {record['seconds_taken']} s: {watch}")
+            writer.close()
+        except BaseException:
+            writer.stop()
+            raise
+        log("Checking that nothing outside the mouth area changed...")
+        checked = check_master(clip, folder / MASTER, boxes, masks)
+        video.viewing_copy(folder / MASTER, clip, Path(song) if song else None, folder / WATCH)
+        record = {
+            "made_with": f"engines.musetalk {VERSION}", "engine": engine.about(), "models_sha256": used,
+            "clip": {"name": clip.path.name, "sha256": video.digest(clip.path), "pictures": clip.frames, "rate": str(clip.fps),
+                     "seconds": round(float(seconds), 6), "size": [clip.width, clip.height], "colors": clip.matrix,
+                     "colors_stated_in_file": clip.tagged, "first_picture_at": clip.first_time,
+                     "most_uneven_picture_ms": round(clip.worst_time * 1000, 3)},
+            "voice": {"name": Path(voice_path).name, "sha256": video.digest(Path(voice_path)), **heard_from},
+            "song": song_record, "marks": json.loads(Path(marks_path).read_text(encoding="utf-8-sig")),
+            "marks_sha256": video.digest(Path(marks_path)), "mouth_area": kind, "shift_ms": shift_ms, "strength": strength,
+            "batch": batch, "weakest_face_match": weakest, "boxes": [list(b) for b in boxes], "areas": [list(a) for a in areas],
+            "check": checked, "seconds_taken": round(time.time() - began, 1), "graphics_memory_bytes": engine.memory(),
+            "files": {n: video.digest(folder / n) for n in (MASTER, WATCH, SHEET)},
+            "not_checked": "Whether the mouth looks right. A person has to watch it.",
+        }
+        with open(folder / RECORD, "x", encoding="utf-8") as f:
+            json.dump(record, f, indent=1)
+    log(f"Done in {record['seconds_taken']} s: {results.folder / WATCH}")
     return record
 
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="python -m engines.musetalk", description=__doc__.splitlines()[0])
     p.add_argument("clip", help="the finished picture clip")
-    p.add_argument("voice", help="the voice alone, beginning at the same moment as the clip")
+    p.add_argument("voice", help="the voice alone, the same piece of the song as the clip")
     p.add_argument("marks", help="the face marks (.json)")
     p.add_argument("output", help="a new folder for the results")
     p.add_argument("--models", default="models", help="folder with musetalkV15, sd-vae and whisper")
     p.add_argument("--song", help="sound for the copy to watch (the kept master is never changed)")
-    p.add_argument("--area", choices=("jaw", "mouth"), default="jaw", help="how much of the lower face may change")
+    p.add_argument("--area", choices=tuple(face.AREAS), default="jaw", help="how much may change where a mark does not say")
+    p.add_argument("--strength", type=float, default=1.0, help="an experiment: above 1 (try 1.5) the mouth moves more")
     p.add_argument("--shift-ms", type=float, default=0.0, help="plus: the mouth comes earlier; minus: later")
+    p.add_argument("--fit", action="store_true", help="allow a voice or song that is longer or shorter than the clip")
     p.add_argument("--batch", type=int, default=4, help="pictures at a time; use 1 if memory runs out")
     p.add_argument("--lowest-match", type=float, default=0.6, help="stop when the face is found less surely than this")
     p.add_argument("--full-precision", action="store_true", help="slower, needs about twice the memory")
     p.add_argument("--look", action="store_true", help="only draw the marked face; no model, no video")
     a = p.parse_args(argv)
     try:
-        make(a.clip, a.voice, a.marks, a.output, a.models, kind=a.area, shift_ms=a.shift_ms, batch=a.batch,
-             lowest=a.lowest_match, song=a.song, half=False if a.full_precision else None, look=a.look)
+        make(a.clip, a.voice, a.marks, a.output, a.models, kind=a.area, shift_ms=a.shift_ms, batch=a.batch, fit=a.fit,
+             lowest=a.lowest_match, song=a.song, half=False if a.full_precision else None, look=a.look, strength=a.strength)
     except (RunnerError, RuntimeError, OSError) as exc:
         print(f"PROBLEM: {exc}", file=sys.stderr)
         return 2

@@ -27,6 +27,8 @@ class Clip:
     matrix: str        # how its colours are stored: bt709 or bt601
     tagged: bool       # whether the file itself says so
     full_range: bool
+    first_time: float = 0.0     # when the first picture is shown, in seconds
+    worst_time: float = 0.0     # how far any picture is from its even place, in seconds
 
 
 def digest(path: Path) -> str:
@@ -40,9 +42,10 @@ def digest(path: Path) -> str:
 def probe(path: Path) -> Clip:
     if not Path(path).is_file():
         raise RunnerError(f"No video file here: {path}")
-    out = tools.run([tools.ffprobe(), "-v", "error", "-select_streams", "v:0", "-count_frames", "-show_streams",
-                     "-of", "json", str(path)], "Looking at the clip").stdout
-    streams = json.loads(out).get("streams") or []
+    done = tools.run([tools.ffprobe(), "-v", "error", "-select_streams", "v:0", "-count_frames", "-show_streams",
+                     "-show_entries", "frame=pts,best_effort_timestamp", "-of", "json", str(path)], "Looking at the clip").stdout
+    found = json.loads(done)
+    streams = found.get("streams") or []
     if not streams:
         raise RunnerError(f"There is no picture in {path}")
     s = streams[0]
@@ -50,6 +53,8 @@ def probe(path: Path) -> Clip:
     if rate <= 0 or abs(float(rate - average)) > 0.01:
         raise RunnerError(f"The pictures in {Path(path).name} are not evenly spaced ({rate} and {average} a second). "
                           "Make an evenly spaced copy first; otherwise the mouth would drift.")
+    first, worst = even_times(found.get("frames") or [], Fraction(s["time_base"]), average, Path(path).name)
+    rate = average
     turned = [d for d in s.get("side_data_list", []) if d.get("rotation")]
     if turned:
         raise RunnerError(f"{Path(path).name} is stored on its side. Make an upright copy first.")
@@ -57,7 +62,32 @@ def probe(path: Path) -> Clip:
     # A file that does not say is read the way players read it: HD as bt709, smaller as bt601.
     matrix = MATRIX.get(space) or ("bt709" if int(s["height"]) >= 720 else "bt601")
     return Clip(Path(path), int(s["width"]), int(s["height"]), rate, int(s["nb_read_frames"]), matrix,
-                space in MATRIX, s.get("color_range") == "pc")
+                space in MATRIX, s.get("color_range") == "pc", first, worst)
+
+
+def even_times(rows: list, tick: Fraction, fps: Fraction, name: str) -> tuple[float, float]:
+    """Checks the time written on every picture. The average rate alone can hide pictures that come early and late.
+
+    A file can only store whole ticks (some use thousandths of a second), so one tick off is allowed, never more
+    than a quarter of a picture."""
+    again = f"Make an evenly spaced copy of {name} first, and use that copy everywhere."
+    times = [r.get("pts", r.get("best_effort_timestamp")) for r in rows]
+    if not times or any(t is None for t in times):
+        raise RunnerError(f"Some pictures in {name} have no time written on them. {again}")
+    times = [int(t) * tick for t in times]
+    if abs(times[0]) > 1 / fps / 2:
+        raise RunnerError(f"The first picture of {name} is not shown until {float(times[0]):.3f} s, so the voice would not "
+                          f"start with it. {again}")
+    allowed = min(max(tick, Fraction(1, 1000)) * Fraction(101, 100), 1 / fps / 4)
+    # The even grid is laid through the usual difference, so rounding of the first picture does not count.
+    off = [t - i / fps for i, t in enumerate(times)]
+    middle = sorted(off)[len(off) // 2]
+    worst = max(abs(o - middle) for o in off)
+    if worst > allowed:
+        at = max(range(len(off)), key=lambda i: abs(off[i] - middle))
+        raise RunnerError(f"The pictures in {name} are not evenly spaced: picture {at} is {float(worst) * 1000:.0f} ms away "
+                          f"from its place. {again}")
+    return float(times[0]), float(worst)
 
 
 def read_frames(clip: Clip):
@@ -100,18 +130,16 @@ def _raw(cmd, width, height, frames, name):
 
 
 class Writer:
-    """A lossless picture file. It keeps its '.unfinished' name until every picture is in it."""
+    """A lossless picture file. The folder it is in keeps its unfinished name until everything is checked."""
 
     def __init__(self, path: Path, clip: Clip):
         self.path, self.clip, self.count = path, clip, 0
-        self.partial = path.with_name(path.stem + ".unfinished" + path.suffix)
-        for p in (self.path, self.partial):
-            if p.exists():
-                raise RunnerError(f"Refusing to overwrite {p}")
+        if path.exists():
+            raise RunnerError(f"Refusing to overwrite {path}")
         self.proc = subprocess.Popen(
             [tools.ffmpeg(), "-n", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s",
              f"{clip.width}x{clip.height}", "-r", str(clip.fps), "-i", "pipe:0", "-c:v", "ffv1", "-level", "3",
-             "-pix_fmt", "gbrp", "-fflags", "+bitexact", str(self.partial)], stdin=subprocess.PIPE)
+             "-pix_fmt", "gbrp", "-fflags", "+bitexact", str(self.path)], stdin=subprocess.PIPE)
 
     def add(self, picture: np.ndarray) -> None:
         self.proc.stdin.write(np.ascontiguousarray(picture, np.uint8).tobytes())
@@ -120,10 +148,9 @@ class Writer:
     def close(self) -> None:
         self.proc.stdin.close()
         if self.proc.wait():
-            raise RunnerError(f"FFmpeg could not finish {self.partial.name}.")
+            raise RunnerError(f"FFmpeg could not finish {self.path.name}.")
         if self.count != self.clip.frames:
-            raise RunnerError(f"Only {self.count} of {self.clip.frames} pictures were made; {self.partial.name} is not finished.")
-        self.partial.rename(self.path)
+            raise RunnerError(f"Only {self.count} of {self.clip.frames} pictures were made; {self.path.name} is not finished.")
 
     def stop(self) -> None:
         self.proc.kill()

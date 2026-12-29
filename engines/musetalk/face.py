@@ -1,14 +1,16 @@
 """Where the face is in every picture, and which part of it may change.
 
-A person marks the face once (more often if the head turns): left and right edge of the face, the middle of the
+A person marks the face once, and again where the head turns: left and right edge of the face, the middle of the
 nose ridge, and the chin. MuseTalk wants the nose ridge exactly halfway down its square, because it repaints the
 lower half. Between marks the face is followed by matching the eyes-and-nose part, which the mouth cannot disturb.
+
+On a turned face the mouth is not in the middle of that square. A mark can therefore also say where the mouth is.
 """
 from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import cv2
@@ -18,6 +20,9 @@ from . import RunnerError
 
 FIELDS = ("left", "right", "nose", "chin")
 CHIN_MARGIN = 10 / 300      # the original adds 10 pixels below the chin on a face of about 300
+# The part that may change, as parts of the square: left, top, right, bottom.
+AREAS = {"jaw": (0.10, 0.50, 0.90, 0.985), "mouth": (0.19, 0.56, 0.81, 0.985)}
+LIMITS = (0.01, 0.50, 0.99, 0.99)
 
 
 @dataclass(frozen=True)
@@ -27,10 +32,23 @@ class Mark:
     right: float
     nose: float
     chin: float
+    mouth: tuple[float, float, float, float] | None = None     # left, top, right, bottom on the picture
+    cut: bool = False                                          # a new shot begins here
 
     def box(self) -> tuple[float, float, float, float]:
         half = self.chin - self.nose
         return self.left, self.nose - half, self.right, self.chin
+
+    def square(self) -> tuple[float, float, float, float]:
+        x1, y1, x2, y2 = self.box()
+        return x1, y1, x2, y2 + (y2 - y1) * CHIN_MARGIN
+
+    def area(self, kind: str) -> tuple[float, float, float, float]:
+        if self.mouth is None:
+            return AREAS[kind]
+        x1, y1, x2, y2 = self.square()
+        a, b, c, d = self.mouth
+        return (a - x1) / (x2 - x1), (b - y1) / (y2 - y1), (c - x1) / (x2 - x1), (d - y1) / (y2 - y1)
 
 
 def read_marks(path: Path, width: int, height: int, frames: int) -> list[Mark]:
@@ -44,52 +62,63 @@ def read_marks(path: Path, width: int, height: int, frames: int) -> list[Mark]:
     if not isinstance(rows, list) or not rows:
         raise RunnerError(f'{Path(path).name} needs a "faces" list with at least one mark.')
     marks = []
-    for n, row in enumerate(rows):
+    for n, row in enumerate(rows, 1):
         try:
             frame = row["frame"]
             v = [row[k] for k in FIELDS]
-        except (KeyError, TypeError) as exc:
-            raise RunnerError(f"Mark {n + 1} needs frame, left, right, nose and chin.") from exc
+            mouth, cut = row.get("mouth"), row.get("cut", False)
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise RunnerError(f"Mark {n} needs frame, left, right, nose and chin.") from exc
+        unknown = set(row) - {"frame", "mouth", "cut", *FIELDS}
+        if unknown:
+            raise RunnerError(f"Mark {n} has something unknown in it: {', '.join(sorted(unknown))}.")
         if type(frame) is not int or not 0 <= frame < frames:
-            raise RunnerError(f"Mark {n + 1}: picture {frame!r} is not in this clip (0 to {frames - 1}).")
-        if any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in v):
-            raise RunnerError(f"Mark {n + 1} has something that is not a number.")
-        m = Mark(frame, *map(float, v))
+            raise RunnerError(f"Mark {n}: picture {frame!r} is not in this clip (0 to {frames - 1}).")
+        if not isinstance(cut, bool):
+            raise RunnerError(f'Mark {n}: "cut" is either true or false.')
+        if mouth is not None and (not isinstance(mouth, list) or len(mouth) != 4):
+            raise RunnerError(f'Mark {n}: "mouth" needs four numbers: left, top, right, bottom.')
+        if any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in v + (mouth or [])):
+            raise RunnerError(f"Mark {n} has something that is not a number.")
+        m = Mark(frame, *map(float, v), tuple(map(float, mouth)) if mouth else None, cut)
         if not (0 <= m.left < m.right <= width and 0 <= m.nose < m.chin <= height):
-            raise RunnerError(f"Mark {n + 1} is outside the picture or upside down.")
+            raise RunnerError(f"Mark {n} is outside the picture or upside down.")
         if m.right - m.left < 32 or m.chin - m.nose < 16:
-            raise RunnerError(f"Mark {n + 1}: the face is too small to work with.")
+            raise RunnerError(f"Mark {n}: the face is too small to work with.")
+        if mouth:
+            a, b, c, d = m.area("jaw")
+            if not (LIMITS[0] <= a and LIMITS[1] <= b and c <= LIMITS[2] and d <= LIMITS[3]):
+                x1, y1, x2, y2 = m.square()
+                raise RunnerError(f"Mark {n}: the mouth area must stay below the nose line and inside the face square. The most "
+                                  f"it can be here is [{math.ceil(x1 + .01 * (x2 - x1))}, {math.ceil((y1 + y2) / 2)}, "
+                                  f"{math.floor(x2 - .01 * (x2 - x1))}, {math.floor(y2 - .01 * (y2 - y1))}].")
+            if c - a < 0.1 or d - b < 0.08:
+                raise RunnerError(f"Mark {n}: the mouth area is too small or turned around.")
         if marks and frame <= marks[-1].frame:
             raise RunnerError("The marks must be in picture order, one for each picture.")
         marks.append(m)
     return marks
 
 
-def _patch(m: Mark, shape) -> tuple[int, int, int, int]:
-    """The eyes-and-nose part: from the top of the square down to the nose ridge."""
-    x1, y1, x2, _ = m.box()
-    return max(0, round(x1)), max(0, round(y1)), min(shape[1], round(x2)), min(shape[0], round(m.nose))
-
-
-@dataclass
+@dataclass(frozen=True)
 class Spot:
-    box: tuple[int, int, int, int]
+    box: tuple[float, float, float, float]
     score: float
-    marked: bool
+    begins: bool        # the first picture, or the first of a new shot: nothing is smoothed across it
 
 
 class Follower:
     """Follows the face from the latest mark. Always compares with that mark, so small errors cannot add up."""
 
     def __init__(self, marks: list[Mark], lowest: float = 0.6, scales=(0.96, 0.98, 1.0, 1.02, 1.04)):
-        self.marks = {m.frame: m for m in marks}
-        self.first = marks[0]
+        self.marks, self.first = {m.frame: m for m in marks}, marks[0]
         self.lowest, self.scales = lowest, scales
-        self.mark = None
-        self.pattern = None
+        self.mark = self.pattern = None
+        self.spots: list[Spot] = []
 
     def _start(self, m: Mark, grey) -> None:
-        x1, y1, x2, y2 = _patch(m, grey.shape)
+        a, b, c, _ = m.box()
+        x1, y1, x2, y2 = max(0, round(a)), max(0, round(b)), min(grey.shape[1], round(c)), min(grey.shape[0], round(m.nose))
         if x2 - x1 < 16 or y2 - y1 < 12:
             raise RunnerError(f"The eyes and nose at picture {m.frame} are too near the edge to follow.")
         self.mark, self.pattern = m, grey[y1:y2, x1:x2]
@@ -98,13 +127,7 @@ class Follower:
         self.origin = (x1, y1)
         self.x, self.y, self.scale = float(x1), float(y1), 1.0
 
-    def add(self, frame: int, picture: np.ndarray) -> Spot:
-        grey = cv2.cvtColor(picture, cv2.COLOR_RGB2GRAY)
-        if frame in self.marks:
-            self._start(self.marks[frame], grey)
-            return self._spot(1.0, True)
-        if self.mark is None:
-            raise RunnerError(f"The first mark is at picture {self.first.frame}. Mark picture 0 as well.")
+    def _find(self, grey):
         ph, pw = self.pattern.shape
         best = None
         for s in self.scales:
@@ -123,22 +146,47 @@ class Follower:
             if best is None or worth > best[0]:
                 dx, dy = _between(result, px, py)
                 best = (worth, score, x1 + px + dx, y1 + py + dy, scale)
-        if best is None or best[1] < self.lowest:
-            got = "it left the picture" if best is None else f"match {best[1]:.2f}, needs {self.lowest:.2f}"
-            raise RunnerError(f"The face was lost at picture {frame} ({got}). Add a mark at picture {frame}, or cut the "
-                              "clip there. Nothing is guessed.")
-        _, score, self.x, self.y, self.scale = best
-        return self._spot(score, False)
+        return best
 
-    def _spot(self, score, marked) -> Spot:
-        x1, y1, x2, y2 = self.mark.box()
-        ox, oy = self.origin
-        s = self.scale
-        left, top = self.x + (x1 - ox) * s, self.y + (y1 - oy) * s
-        right, bottom = self.x + (x2 - ox) * s, self.y + (y2 - oy) * s
-        bottom += (bottom - top) * CHIN_MARGIN
-        box = (round(left), round(top), round(right), round(bottom))
-        return Spot(box, float(score), marked)
+    def _box(self) -> tuple[float, float, float, float]:
+        x1, y1, x2, y2 = self.mark.square()
+        (ox, oy), s = self.origin, self.scale
+        return self.x + (x1 - ox) * s, self.y + (y1 - oy) * s, self.x + (x2 - ox) * s, self.y + (y2 - oy) * s
+
+    def add(self, frame: int, picture: np.ndarray) -> Spot:
+        grey = cv2.cvtColor(picture, cv2.COLOR_RGB2GRAY)
+        new = self.marks.get(frame)
+        if self.mark is None and new is None:
+            raise RunnerError(f"The first mark is at picture {self.first.frame}. Mark picture 0 as well.")
+        if new is not None:
+            self._meet(new, frame, grey)
+        else:
+            best = self._find(grey)
+            if best is None or best[1] < self.lowest:
+                got = "it left the picture" if best is None else f"match {best[1]:.2f}, needs {self.lowest:.2f}"
+                raise RunnerError(f"The face was lost at picture {frame} ({got}). Add a mark at picture {frame}, or cut the "
+                                  "clip there. Nothing is guessed.")
+            _, score, self.x, self.y, self.scale = best
+            self.spots.append(Spot(self._box(), float(score), False))
+        return self.spots[-1]
+
+    def _meet(self, new: Mark, frame: int, grey) -> None:
+        """At a mark the followed square and the marked one differ a little. In one shot that difference is spread over
+        the pictures since the last mark, so the square never jumps. At a cut it does jump, as the picture does."""
+        old, begins = self.mark, True
+        if old is not None and not new.cut:
+            best = self._find(grey)
+            if best is not None and best[1] >= self.lowest:
+                _, _, self.x, self.y, self.scale = best
+                was, now = np.array(self._box()), np.array(new.square())
+                if np.abs(was - now).max() < 0.35 * (now[2] - now[0]):
+                    begins = False
+                    since = frame - old.frame
+                    for i in range(1, since):
+                        spot = self.spots[old.frame + i]
+                        self.spots[old.frame + i] = replace(spot, box=tuple(np.array(spot.box) + (now - was) * i / since))
+        self._start(new, grey)
+        self.spots.append(Spot(tuple(map(float, new.square())), 1.0, begins))
 
 
 def _between(result, x, y):
@@ -152,28 +200,40 @@ def _between(result, x, y):
     return float(dx), float(dy)
 
 
-def steady(spots: list[Spot], reach: int = 2) -> list[tuple[int, int, int, int]]:
-    """Takes the shake out of the followed boxes. Never averages across a mark, where the picture may jump."""
-    starts = [i for i, s in enumerate(spots) if s.marked] + [len(spots)]
+def steady(spots: list[Spot]) -> list[tuple[int, int, int, int]]:
+    """Takes the shake out of the followed squares without lagging behind a fast nod: each one is taken from a small
+    curve through five pictures, not from their average. Never across a cut."""
+    curve = np.array([-3, 12, 17, 12, -3]) / 35
+    starts = [i for i, s in enumerate(spots) if s.begins] + [len(spots)]
     out = []
     for a, b in zip(starts, starts[1:]):
         block = np.array([s.box for s in spots[a:b]], float)
         for i in range(len(block)):
-            r = min(reach, i, len(block) - 1 - i)
-            out.append(tuple(int(v) for v in np.rint(block[i - r:i + r + 1].mean(axis=0))))
+            row = curve @ block[i - 2:i + 3] if 2 <= i < len(block) - 2 else block[i]
+            out.append(tuple(int(v) for v in np.rint(row)))
     return out
 
 
-def soft_mask(width: int, height: int, kind: str = "jaw") -> np.ndarray:
+def areas(marks: list[Mark], spots: list[Spot], kind: str) -> list[tuple[float, float, float, float]]:
+    """The part that may change in every picture. It moves evenly from one mark's to the next one's inside a shot."""
+    out = []
+    for m, after in zip(marks, [*marks[1:], None]):
+        end = after.frame if after else len(spots)
+        here = np.array(m.area(kind))
+        there = np.array(after.area(kind)) if after and not spots[after.frame].begins else here
+        for i in range(end - m.frame):
+            out.append(tuple(np.round(here + (there - here) * i / (end - m.frame), 3).tolist()))
+    return out
+
+
+def soft_mask(width: int, height: int, area) -> np.ndarray:
     """0 to 1 over the face square. Exactly 0 on its whole edge and above the nose, so nothing there can change."""
-    wide, top = {"jaw": (0.80, 0.50), "mouth": (0.62, 0.56)}[kind]
+    left, top, right, bottom = area
     y, x = np.mgrid[0:height, 0:width].astype(np.float32)
-    u = (x + 0.5) / width * 2 - 1
-    v = (y + 0.5) / height
-    bottom = 0.985
-    middle, half = (top + bottom) / 2, (bottom - top) / 2
+    u = ((x + 0.5) / width - (left + right) / 2) / ((right - left) / 2)
+    v = ((y + 0.5) / height - (top + bottom) / 2) / ((bottom - top) / 2)
     # A rounded square: flat in the middle, soft toward the edge.
-    r = ((np.abs(u) / wide) ** 3 + (np.abs(v - middle) / half) ** 3) ** (1 / 3)
+    r = (np.abs(u) ** 3 + np.abs(v) ** 3) ** (1 / 3)
     t = np.clip((1 - r) / 0.28, 0, 1)
     return t * t * (3 - 2 * t)
 

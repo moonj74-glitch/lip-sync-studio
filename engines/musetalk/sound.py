@@ -38,9 +38,31 @@ def windows(states: np.ndarray, frames: int, fps: Fraction, shift_ms: float = 0.
     return out.reshape(frames, WINDOW * states.shape[1], states.shape[2])
 
 
-def read_voice(path: Path, seconds: Fraction) -> tuple[np.ndarray, float]:
-    """The voice as 16 kHz mono, exactly as long as the clip: silence is added or the rest is left out.
-    Also gives the voice's own length in seconds."""
+def length(path: Path) -> tuple[float, float]:
+    """How long the sound is and at what time it starts inside its own file, in seconds."""
+    import json
+    out = tools.run([tools.ffprobe(), "-v", "error", "-select_streams", "a:0", "-show_entries",
+                     "stream=start_time,duration:format=duration", "-of", "json", str(path)], "Looking at the sound").stdout
+    data = json.loads(out)
+    if not data.get("streams"):
+        raise RunnerError(f"There is no sound in {Path(path).name}.")
+    s = data["streams"][0]
+    def number(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return 0.0
+    return number(s.get("duration")) or number(data.get("format", {}).get("duration")), number(s.get("start_time"))
+
+
+def same_length(name: str, seconds: float, clip_seconds: Fraction, fps: Fraction, fit: bool) -> None:
+    if abs(seconds - float(clip_seconds)) > float(1 / fps) and not fit:
+        raise RunnerError(f"{name} is {seconds:.3f} s and the clip is {float(clip_seconds):.3f} s. They must be the same piece of "
+                          "the song. Cut the same piece, or add --fit to leave out the rest or let it end in silence.")
+
+
+def read_voice(path: Path, seconds: Fraction, fps: Fraction, fit: bool = False) -> tuple[np.ndarray, dict]:
+    """The voice as 16 kHz mono, exactly as long as the clip, and exactly what was done to make it so."""
     if not Path(path).is_file():
         raise RunnerError(f"No voice file here: {path}")
     import subprocess
@@ -53,7 +75,14 @@ def read_voice(path: Path, seconds: Fraction) -> tuple[np.ndarray, float]:
         raise RunnerError(f"{Path(path).name} has damaged sound in it.")
     if float(np.abs(voice).max()) < 1e-4:
         raise RunnerError(f"{Path(path).name} is silent.")
+    _, begins = length(path)
+    if abs(begins) > float(1 / fps) / 2:
+        raise RunnerError(f"The sound in {Path(path).name} begins {begins:.3f} s into its own file. Save it again as a plain "
+                          "WAV that begins at 0.")
+    same_length(Path(path).name, len(voice) / RATE, seconds, fps, fit)
     want = round(seconds * RATE)
     fitted = np.zeros(want, np.float32)
     fitted[:min(want, len(voice))] = voice[:want]
-    return fitted, len(voice) / RATE
+    return fitted, {"seconds": round(len(voice) / RATE, 6), "starts_in_file_at": begins,
+                    "seconds_left_out_at_end": round(max(0, len(voice) - want) / RATE, 6),
+                    "seconds_of_silence_added_at_end": round(max(0, want - len(voice)) / RATE, 6), "fit_was_allowed": fit}

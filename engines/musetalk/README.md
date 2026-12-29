@@ -1,8 +1,8 @@
-# MuseTalk runner (0.1.0, test version)
+# MuseTalk runner (0.2.0, test version)
 
 Gives a singing face in a finished video clip a new mouth that follows the voice. For comparing with the paid lip-sync services. It is separate from the drawn-mouth route in `lipsync` and changes nothing there.
 
-**State, 2026-12-29:** tested with drawn faces, made-up sound and tiny untrained models. The real model has not been run with it. How good the mouths look: DO NOT KNOW.
+**State, 2026-12-29:** 0.1.0 ran with the real model on Jason's PC (RTX 4070 Laptop, 8 GB): about 90 seconds for 4.67 seconds of video, 2.3 GB of graphics memory. The mouth was softer and opened less than in the paid try, and had to be moved by hand to the right place on a turned face. 0.2.0 has that built in and the repairs from GPT's review; it has not yet run with the real model. Whether it is good enough: Jason decides by eye.
 
 ## What it uses
 
@@ -35,7 +35,9 @@ FFmpeg 5.1 or newer is needed; it is found the same way as for Lip Sync Studio. 
 {"faces": [{"frame": 0, "left": 512, "right": 760, "nose": 300, "chin": 452}]}
 ```
 
-   `left` and `right` are the edges of the face at the cheeks. `nose` is the height of the nose ridge a little below the eyes, about a third of the way up from the tip. `chin` is the lowest point of the chin. Picture 0 must be marked. Add another mark where the head turns or the shot changes.
+   On a turned face, also say where the mouth is, so only that part changes: `"mouth": [540, 340, 690, 445]` (left, top, right, bottom of the part that may change, in picture spots). It must be below the nose line and inside the face square; if not, the message says the most it can be. Make it a little larger than the open mouth.
+
+   `left` and `right` are the edges of the face at the cheeks. `nose` is the height of the nose ridge a little below the eyes, about a third of the way up from the tip. `chin` is the lowest point of the chin. Picture 0 must be marked. Add another mark where the head turns: between two marks the square and the mouth area move evenly from one to the other. Where a new shot begins, add `"cut": true` to its mark.
 
 2. **Look first.** No model needed; it draws the marks on nine pictures:
 
@@ -51,16 +53,18 @@ python -m engines.musetalk "clip.mp4" "voice only.wav" "marks.json" "look 1" --l
 python -m engines.musetalk "clip.mp4" "voice only.wav" "marks.json" "try 1" --models "models" --song "same piece of the master.wav"
 ```
 
-The clip and the voice must begin at the same moment. The new folder holds:
+The clip, the voice and the song must be the same piece: same beginning, same length. Everything is first made in a folder with "(unfinished)" in its name; it gets its real name only when every check has passed. The new folder holds:
 
 - `new mouth - lossless.mkv`: for the edit. Picture only.
 - `new mouth - to watch.mp4`: for watching.
 - `marked faces.png`: where the face was found.
-- `record.json`: every file's SHA-256, versions, time taken, graphics memory, and the check.
+- `record.json`: the SHA-256 of everything used and made, versions, picture times, time taken, graphics memory, and the check.
 
 | Choice | What it does |
 |---|---|
-| `--area mouth` | Changes less of the lower face. Try it if the chin or beard looks wrong. |
+| `--area mouth` | Changes less of the lower face where a mark does not say. A `mouth` in the marks is better. |
+| `--strength 1.5` | An experiment for a mouth that opens too little: enlarges what the voice changes, up to 3. Takes longer. Not part of MuseTalk; look closely at the result. |
+| `--fit` | Allows a voice or song of another length. The record says what was left out or added. |
 | `--shift-ms 20` | The mouth comes earlier by that much; minus for later. |
 | `--batch 1` | Uses the least memory. |
 | `--full-precision` | Slower and needs about twice the memory. For damaged (black) results. |
@@ -71,13 +75,14 @@ The clip and the voice must begin at the same moment. The new folder holds:
 - Every picture of the clip is kept, at the same rate, in order. Nothing is played backward, repeated or stretched to fill time.
 - Each picture hears the same piece of sound as in MuseTalk's training, at 23.976, 24, 25, 29.97, 30 and more. The original script is 40 ms off at 24 and drifts at 23.976 and 29.97.
 - Outside the green area no spot changes at all. The finished file is read back and compared with the original, picture by picture.
-- A lost face, a missing model file, a silent voice or a dropped picture stops the run with a plain message. A file with its normal name is always complete, and nothing is ever overwritten.
+- The time of every single picture is checked, not only the average. An uneven clip is refused; it is never retimed quietly.
+- A lost face, a missing model file, a silent voice, a voice of another length, a dropped picture or a result without any new mouth stops the run with a plain message. A folder with its normal name is always complete, and nothing is ever overwritten.
 - The same input gives the same picture file on the same machine.
 
 ## What it cannot do
 
 - The model paints the face at 256 x 256. In a close-up the mouth can look softer than the rest.
-- The box follows moves and size, not a tilted or turning head. Mark again where that happens.
+- The square follows moves and size, not a tilt. Mark again where the head turns or tilts.
 - A hand or microphone in front of the mouth will be painted over.
 - One face for each run.
 
@@ -87,6 +92,6 @@ The clip and the voice must begin at the same moment. The new folder holds:
 python -m unittest engines.musetalk.tests.test_runner
 ```
 
-24 tests. The three with tiny models are left out when PyTorch is not installed.
+37 tests. The four with tiny models are left out when PyTorch is not installed.
 
 The model steps in `model.py` follow MuseTalk 1.5, MIT License, Copyright (c) 2024 Tencent Music Entertainment Group.

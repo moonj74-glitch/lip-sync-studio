@@ -72,7 +72,7 @@ class Pretend:
         n = math.ceil(len(voice) / sound.RATE * 50)
         return np.arange(1, n + 1, dtype=np.float32)[:, None, None]
 
-    def mouths(self, faces, heard):
+    def mouths(self, faces, heard, silence=None, strength=1.0):
         self.calls.append(len(faces))
         self.heard += [h[:, 0].copy() for h in heard]
         out = []
@@ -103,6 +103,14 @@ class Base(unittest.TestCase):
 
     def run_it(self, files, out="out", engine=None, **kw):
         return make(*files, self.dir / out, self.dir / "none", engine=engine or Pretend(), log=lambda *_: None, **kw)
+
+
+    def unfinished(self, why, out="out"):
+        """Nothing has the finished name, and the folder that is left says why."""
+        self.assertFalse((self.dir / out).exists())
+        left = self.dir / f"{out} (unfinished)"
+        self.assertIn(why, (left / "NOT FINISHED.txt").read_text())
+        self.assertFalse((left / "record.json").exists())
 
 
 class Timing(unittest.TestCase):
@@ -159,10 +167,10 @@ class Whole(Base):
 
     def test_long_voice_is_cut_and_short_voice_is_silence_never_backward_pictures(self):
         files = self.shot([drawn(i) for i in range(30)], seconds=4)
-        self.assertEqual(self.run_it(files, "long")["check"]["pictures_compared"], 30)
+        self.assertEqual(self.run_it(files, "long", fit=True)["check"]["pictures_compared"], 30)
         e = Pretend()
         files = self.shot([drawn(i) for i in range(30)], seconds=0.5)
-        self.assertEqual(self.run_it(files, "short", e)["check"]["pictures_compared"], 30)
+        self.assertEqual(self.run_it(files, "short", e, fit=True)["check"]["pictures_compared"], 30)
 
     def test_colors_outside_the_mouth_survive_the_copy_to_watch(self):
         for tags in (True, False):
@@ -188,7 +196,9 @@ class Whole(Base):
 class Following(Base):
     def follow(self, pictures, marks=(MARK,), lowest=0.6):
         f = face.Follower([face.Mark(**m) for m in marks], lowest)
-        return [f.add(i, p) for i, p in enumerate(pictures)]
+        for i, p in enumerate(pictures):
+            f.add(i, p)
+        return f.spots
 
     def test_moving_and_growing_face(self):
         n = 72
@@ -200,8 +210,8 @@ class Following(Base):
             self.assertAlmostEqual((s.box[2] - s.box[0]) / 140, g, delta=0.05, msg=str(i))
 
     def test_the_mouth_does_not_move_the_box(self):
-        boxes = {s.box for s in self.follow([drawn(i, mouth=1 + i % 18) for i in range(20)])}
-        self.assertEqual(len(boxes), 1)
+        boxes = np.array([s.box for s in self.follow([drawn(i, mouth=1 + i % 18) for i in range(20)])])
+        self.assertLess(np.ptp(boxes, axis=0).max(), 0.6)
 
     def test_a_lost_face_stops_before_any_file_is_made(self):
         files = self.shot([drawn(i, face_there=i != 13) for i in range(20)])
@@ -227,12 +237,147 @@ class Following(Base):
     def test_mask_is_nothing_at_its_edges(self):
         for kind in ("jaw", "mouth"):
             for w, h in ((40, 40), (157, 211), (600, 700)):
-                m = face.soft_mask(w, h, kind)
+                m = face.soft_mask(w, h, face.AREAS[kind])
                 self.assertEqual(max(m[0].max(), m[-1].max(), m[:, 0].max(), m[:, -1].max(), m[:h // 2 - 1].max()), 0)
                 self.assertGreater(m[round(h * .74), w // 2], 0.99)
 
 
+    def test_marks_in_one_shot_do_not_make_the_square_jump(self):
+        pics = [drawn(i, dx=i * 1.0) for i in range(24)]
+        second = {**MARK, "frame": 12, "left": 258, "right": 398, "chin": 263}       # marked 6 pixels further right
+        spots = self.follow(pics, (MARK, second))
+        self.assertFalse(spots[12].begins)
+        lefts = np.array([b[0] for b in face.steady(spots)])
+        self.assertEqual((lefts[0], lefts[12]), (240, 258))
+        self.assertLessEqual(np.abs(np.diff(lefts)).max(), 3)
+        cut = self.follow(pics, (MARK, {**second, "cut": True}))
+        self.assertTrue(cut[12].begins)
+
+    def test_a_fast_nod_is_followed_without_lag(self):
+        drop = [0] * 8 + [2, 8, 18, 32, 46, 56, 62, 64] + [64] * 8
+        boxes = face.steady(self.follow([drawn(i, dy=d) for i, d in enumerate(drop)]))
+        for i, (b, d) in enumerate(zip(boxes, drop)):
+            self.assertAlmostEqual(b[1], 100 + d, delta=2, msg=str(i))
+
+    def test_the_mouth_area_goes_where_the_marks_say(self):
+        first = {**MARK, "mouth": [245, 195, 315, 255]}
+        second = {**MARK, "frame": 10, "mouth": [305, 195, 375, 255]}
+        files = self.shot([drawn(i) for i in range(16)], marks=[first, second])
+        r = self.run_it(files)
+        clip = video.probe(files[0])
+        middle = []
+        for old, new in zip(video.read_frames(clip), video.read_master(self.dir / "out" / "new mouth - lossless.mkv", W, H, 16)):
+            _, xs = np.nonzero((old != new).any(axis=2))
+            self.assertGreaterEqual(xs.min(), 244)
+            self.assertLessEqual(xs.max(), 376)
+            middle.append((xs.min() + xs.max()) / 2)
+        self.assertAlmostEqual(middle[0], 280, delta=3)
+        self.assertAlmostEqual(middle[5], 310, delta=4)
+        self.assertAlmostEqual(middle[10], 340, delta=3)
+        self.assertLess(np.abs(np.diff(middle)).max(), 9)
+        self.assertEqual(len(r["areas"]), 16)
+
+
+def uneven(path, expression, rate="25", base="1/1000", count=25):
+    subprocess.run([tools.ffmpeg(), "-v", "error", "-f", "lavfi", "-i", f"testsrc2=s=64x64:r={rate}", "-frames:v", str(count),
+                    "-vf", f"settb={base},setpts='{expression}'", "-fps_mode", "passthrough", "-enc_time_base", base, "-c:v", "ffv1",
+                    str(path)], check=True)
+
+
+class PictureTimes(Base):
+    def test_same_average_but_early_and_late_pictures(self):
+        """GPT's finding of December 29: 25 a second by both rates, but the steps are 30 and 50 ms."""
+        p = self.dir / "u.mkv"
+        uneven(p, "N*40+10*mod(N\\,2)")
+        with self.assertRaisesRegex(RunnerError, "not evenly spaced"):
+            video.probe(p)
+
+    def test_one_late_picture(self):
+        p = self.dir / "one.mkv"
+        uneven(p, "N*40+15*eq(N\\,12)")
+        with self.assertRaisesRegex(RunnerError, "not evenly spaced: picture 12"):
+            video.probe(p)
+
+    def test_late_start(self):
+        p = self.dir / "late.mkv"
+        uneven(p, "N*40+400")
+        with self.assertRaisesRegex(RunnerError, "not shown until 0.400"):
+            video.probe(p)
+
+    def test_even_clips_pass_also_when_the_file_only_keeps_thousandths(self):
+        for rate in ("24", "24000/1001", "25", "30000/1001", "30", "60"):
+            for end in ("mp4", "mkv"):
+                p = self.dir / f"{rate.replace('/', '_')}.{end}"
+                write_clip(p, [drawn(0)] * 40, rate)
+                clip = video.probe(p)
+                self.assertEqual((clip.fps, clip.frames), (Fraction(rate), 40), p.name)
+                self.assertLessEqual(clip.worst_time, 0.00101)
+
+
 class Refusals(Base):
+    def test_a_voice_of_another_length_needs_a_clear_yes(self):
+        files = self.shot([drawn(i) for i in range(24)], seconds=1.5)
+        with self.assertRaisesRegex(RunnerError, "1.500 s and the clip is 1.000 s"):
+            self.run_it(files)
+        self.assertEqual(self.run_it(files, fit=True)["voice"]["seconds_left_out_at_end"], 0.5)
+        short = self.dir / "short.wav"
+        write_voice(short, 0.25)
+        r = self.run_it((files[0], short, files[2]), "s", fit=True)
+        self.assertEqual(r["voice"]["seconds_of_silence_added_at_end"], 0.75)
+
+    def test_everything_used_is_in_the_record(self):
+        files = self.shot([drawn(i) for i in range(24)])
+        song = self.dir / "song.wav"
+        write_voice(song, 1.0)
+        r = self.run_it(files, song=song)
+        self.assertEqual(r["song"]["sha256"], video.digest(song))
+        self.assertEqual(r["clip"]["sha256"], video.digest(files[0]))
+        self.assertEqual(r["marks_sha256"], video.digest(files[2]))
+        for name, value in r["files"].items():
+            self.assertEqual(value, video.digest(self.dir / "out" / name))
+        self.assertEqual(sorted(p.name for p in (self.dir / "out").iterdir()), sorted([*r["files"], "record.json"]))
+        write_voice(song, 3.0)
+        with self.assertRaisesRegex(RunnerError, "song.wav is 3.000"):
+            self.run_it(files, "other", song=song)
+
+    def test_a_result_without_any_new_mouth_is_no_result(self):
+        class Lazy(Pretend):
+            def mouths(self, faces, heard, **kw):
+                return faces
+        real = face.blend
+        face.blend = lambda picture, *a: picture.copy()
+        try:
+            with self.assertRaisesRegex(RunnerError, "No picture got a new mouth"):
+                self.run_it(self.shot([drawn(i) for i in range(4)]), engine=Lazy())
+        finally:
+            face.blend = real
+        self.unfinished("No picture got")
+
+    def test_a_bad_copy_to_watch_leaves_nothing_finished(self):
+        real = video.viewing_copy
+        def broken(*a):
+            real(*a)
+            raise RunnerError("The viewing copy has 3 pictures")
+        video.viewing_copy = broken
+        try:
+            with self.assertRaisesRegex(RunnerError, "3 pictures"):
+                self.run_it(self.shot([drawn(i) for i in range(4)]))
+        finally:
+            video.viewing_copy = real
+        self.unfinished("3 pictures")
+
+    def test_a_folder_that_appears_meanwhile_is_left_alone(self):
+        mine = self.dir / "out" / "mine.txt"
+        class Meddler(Pretend):
+            def mouths(self, faces, heard, **kw):
+                mine.parent.mkdir(exist_ok=True)
+                mine.write_text("keep")
+                return super().mouths(faces, heard)
+        with self.assertRaisesRegex(RunnerError, "appeared while"):
+            self.run_it(self.shot([drawn(i) for i in range(4)]), engine=Meddler())
+        self.assertEqual([p.name for p in mine.parent.iterdir()], ["mine.txt"])
+        self.assertTrue((self.dir / "out (unfinished)" / "record.json").exists())
+
     def test_plain_refusals(self):
         files = self.shot([drawn(i) for i in range(6)])
         clip, voice, marks = files
@@ -248,8 +393,12 @@ class Refusals(Base):
         bad(json.dumps({"faces": [{**MARK, "left": True}]}), "not a number")
         bad(json.dumps({"faces": [{**MARK, "frame": 2}]}), "picture 0")
         bad(json.dumps({"faces": [MARK, MARK]}), "order")
+        bad(json.dumps({"faces": [{**MARK, "mouth": [250, 150, 300, 250]}]}), "below the nose line")
+        bad(json.dumps({"faces": [{**MARK, "mouth": [300, 200, 250, 250]}]}), "turned around")
+        bad(json.dumps({"faces": [{**MARK, "mouth": [1, 2]}]}), "four numbers")
+        bad(json.dumps({"faces": [{**MARK, "mouht": 1}]}), "unknown")
         silent = self.dir / "silent.wav"
-        write_voice(silent, 1, level=0)
+        write_voice(silent, 0.25, level=0)
         with self.assertRaisesRegex(RunnerError, "silent"):
             self.run_it((clip, silent, marks))
         with self.assertRaisesRegex(RunnerError, "missing"):
@@ -267,8 +416,7 @@ class Refusals(Base):
         files = self.shot([drawn(i) for i in range(4)])
         with self.assertRaisesRegex(RunnerError, "mouths for"):
             self.run_it(files, engine=Pretend(give=1), batch=4)
-        self.assertFalse((self.dir / "out" / "new mouth - lossless.mkv").exists())
-        self.assertFalse((self.dir / "out" / "record.json").exists())
+        self.unfinished("mouths for")
 
     def test_a_change_outside_the_mouth_is_caught(self):
         files = self.shot([drawn(i) for i in range(4)])
@@ -283,6 +431,7 @@ class Refusals(Base):
                 self.run_it(files)
         finally:
             face.blend = real
+        self.unfinished("outside the mouth area")
 
     def test_uneven_pictures_are_refused(self):
         clip = self.dir / "uneven.mkv"
@@ -354,6 +503,14 @@ class TinyModels(Base):
         side = np.full((256, 256, 3), 128, np.uint8)
         quiet, loud = e.mouths([side, side], heard[[2, 40]])
         self.assertTrue((quiet != loud).any())
+        again = e.mouths([side, side], heard[[2, 40]], silence=heard[2:3], strength=2.0)
+        self.assertLessEqual(np.abs(again[0].astype(int) - quiet).max(), 1)        # silence stays silence
+        self.assertTrue((again[1] != loud).any())
+
+    def test_a_stronger_run_from_start_to_end(self):
+        files = self.shot([drawn(i) for i in range(5)])
+        r = make(*files, self.dir / "s", self.build(), strength=1.5, log=lambda *_: None)
+        self.assertEqual((r["strength"], r["check"]["pictures_compared"]), (1.5, 5))
 
     def test_a_file_with_code_in_it_is_not_run(self):
         import pickle

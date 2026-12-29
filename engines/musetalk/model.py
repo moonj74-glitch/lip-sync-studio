@@ -86,13 +86,22 @@ class Engine:
             x[:, :, SIDE // 2:] = -1
         return self.vae.encode(x).latent_dist.mode() * self.vae.config.scaling_factor
 
-    def mouths(self, faces: list[np.ndarray], heard: np.ndarray) -> list[np.ndarray]:
-        """faces: 256 x 256 pictures. heard: one row of sound for each. Gives the repainted 256 x 256 pictures."""
+    def mouths(self, faces: list[np.ndarray], heard: np.ndarray, silence: np.ndarray | None = None,
+               strength: float = 1.0) -> list[np.ndarray]:
+        """faces: 256 x 256 pictures. heard: one row of sound for each. Gives the repainted 256 x 256 pictures.
+
+        With a strength above 1 every picture is also made for silence, and the difference the voice makes is
+        enlarged by that much before the picture is painted. This is an experiment, not part of MuseTalk."""
         torch = self.torch
         with torch.no_grad():
             seen = torch.cat([self._see(faces, True), self._see(faces, False)], dim=1)
             voice = torch.from_numpy(heard).to(self.device, self.kind) + self.order
-            latent = self.unet(seen, torch.tensor([0], device=self.device), encoder_hidden_states=voice).sample
+            zero = torch.tensor([0], device=self.device)
+            latent = self.unet(seen, zero, encoder_hidden_states=voice).sample
+            if strength != 1.0:
+                calm = (torch.from_numpy(silence).to(self.device, self.kind) + self.order).expand_as(voice)
+                quiet = self.unet(seen, zero, encoder_hidden_states=calm).sample
+                latent = quiet + (latent - quiet) * strength
             made = self.vae.decode(latent / self.vae.config.scaling_factor).sample.float()
         if not bool(torch.isfinite(made).all()):
             raise RunnerError("The model gave damaged pictures (not a number). Run again with --full-precision.")
