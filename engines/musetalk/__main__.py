@@ -32,8 +32,8 @@ def plan(clip: video.Clip, marks, lowest: float):
 class Masks:
     """The soft area for every picture. Made once for each size and place."""
 
-    def __init__(self, boxes, areas):
-        self.boxes, self.areas, self.kept = boxes, areas, {}
+    def __init__(self, boxes, areas, share):
+        self.boxes, self.areas, self.share, self.kept = boxes, areas, share, {}
 
     def __call__(self, i: int) -> np.ndarray:
         x1, y1, x2, y2 = self.boxes[i]
@@ -42,7 +42,7 @@ class Masks:
             if len(self.kept) > 200:
                 self.kept.clear()
             self.kept[key] = face.soft_mask(*key)
-        return self.kept[key]
+        return self.kept[key] * np.float32(self.share[i])
 
 
 def sheet(clip: video.Clip, boxes, masks, path: Path, count: int = 9) -> None:
@@ -137,6 +137,7 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
     if not 0 <= opening <= 1:
         raise RunnerError("--opening must be between 0 and 1.")
     relaxed, wide = (face.read_named(Path(marks_path), clip.frames, word) for word in ("relaxed", "open"))
+    keep = face.read_keep(Path(marks_path), clip.frames)
     if wide and not relaxed:
         raise RunnerError('With "open" pictures, "relaxed" ones must be named too.')
     if set(relaxed) & set(wide):
@@ -182,7 +183,10 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
             old_open = face.old_opening(lowers, calm, ajar)
             wider = face.wider_area(spots, old_open, opened)
     areas = face.areas(marks, spots, kind, wider)
-    masks = Masks(boxes, areas)
+    masks = Masks(boxes, areas, face.new_share(spots, keep))
+    fits = face.fitting(old_open, opened, spots) if wide else []
+    if fits:
+        log("The old mouth is open on loud notes here; look whether it can stay (\"keep\"): " + ", ".join(f"{a} to {b}" for a, b in fits))
     weakest = round(min(s.score for s in spots), 4)
     if look:
         with results as folder:
@@ -244,6 +248,7 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
             "jaw_room": jaw_room, "detail": detail, "example_for_each_picture": [[[k, round(v, 3)] for k, v in some] for some in shares] if relaxed else "none named",
             "opening": opening if wide else "no open picture named", "opening_for_each_picture": [round(float(v), 3) for v in opened] if wide else [],
             "old_mouth_opening": [round(float(v), 3) for v in old_open] if wide else [],
+            "old_mouth_kept": [list(k) for k in keep], "old_mouth_may_fit": [list(k) for k in fits],
             "jaw_area_share": [round(float(v), 3) for v in wider] if any(m.jaw for m in marks) else [],
             "batch": batch, "weakest_face_match": weakest, "boxes": [list(b) for b in boxes], "areas": [list(a) for a in areas],
             "check": checked, "seconds_taken": round(time.time() - began, 1), "graphics_memory_bytes": engine.memory(),

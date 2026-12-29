@@ -64,8 +64,8 @@ def read_marks(path: Path, width: int, height: int, frames: int, room: float = 0
     except json.JSONDecodeError as exc:
         raise RunnerError(f"{Path(path).name} has a typo near line {exc.lineno}: {exc.msg}") from exc
     rows = data.get("faces") if isinstance(data, dict) else None
-    if isinstance(data, dict) and set(data) - {"faces", "relaxed", "open", "note"}:
-        raise RunnerError(f"{Path(path).name} has something unknown in it: {', '.join(sorted(set(data) - {'faces', 'relaxed', 'open', 'note'}))}.")
+    if isinstance(data, dict) and set(data) - {"faces", "relaxed", "open", "keep", "note"}:
+        raise RunnerError(f"{Path(path).name} has something unknown in it: {', '.join(sorted(set(data) - {'faces', 'relaxed', 'open', 'keep', 'note'}))}.")
     if not isinstance(rows, list) or not rows:
         raise RunnerError(f'{Path(path).name} needs a "faces" list with at least one mark.')
     marks = []
@@ -318,6 +318,42 @@ def read_named(path: Path, frames: int, word: str) -> list[int]:
     if not isinstance(rows, list) or any(type(r) is not int or not 0 <= r < frames for r in rows):
         raise RunnerError(f'"{word}" is a list of picture numbers from 0 to {frames - 1}.')
     return sorted(set(rows))
+
+
+def read_keep(path: Path, frames: int) -> list[tuple[int, int]]:
+    """Stretches in which the old mouth already fits the voice and stays: "keep": [[first, last], ...]."""
+    rows = json.loads(Path(path).read_text(encoding="utf-8-sig")).get("keep", [])
+    good = isinstance(rows, list) and all(isinstance(r, list) and len(r) == 2 and all(type(v) is int for v in r)
+                                          and 0 <= r[0] <= r[1] < frames for r in rows)
+    if not good or any(b[0] <= a[1] for a, b in zip(rows, rows[1:])):
+        raise RunnerError(f'"keep" is a list of [first, last] pictures from 0 to {frames - 1}, in order and apart from each other.')
+    return [tuple(r) for r in rows]
+
+
+def new_share(spots: list[Spot], keep: list[tuple[int, int]], fade: int = 2) -> np.ndarray:
+    """1 where the new mouth is shown, 0 where the old one stays, with `fade` pictures between. No fade across a cut."""
+    shot = np.cumsum([s.begins for s in spots])
+    out = np.ones(len(spots))
+    for first, last in keep:
+        for i in range(max(0, first - fade), min(len(spots), last + fade + 1)):
+            away = max(first - i, i - last, 0)
+            if away == 0 or shot[i] == shot[first if i < first else last]:
+                out[i] = min(out[i], away / (fade + 1))
+    return out
+
+
+def fitting(old: np.ndarray, new: np.ndarray, spots: list[Spot], least: int = 4) -> list[tuple[int, int]]:
+    """Stretches worth a look for "keep": the voice is loud and the old mouth is well open. Only a suggestion."""
+    out, begin = [], None
+    for i in range(len(old) + 1):
+        good = i < len(old) and old[i] > 0.6 and new[i] > 0.6
+        if begin is not None and (not good or spots[i].begins):
+            if i - begin >= least:
+                out.append((begin, i - 1))
+            begin = None
+        if good and begin is None:
+            begin = i
+    return out
 
 
 def pose(face: np.ndarray) -> np.ndarray:

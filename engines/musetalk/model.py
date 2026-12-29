@@ -26,6 +26,9 @@ WEIGHTS = {"sd-vae": ("diffusion_pytorch_model.safetensors", "diffusion_pytorch_
            "whisper": ("model.safetensors", "pytorch_model.bin")}
 
 
+BEFORE = 10      # seconds heard before every piece of the voice
+
+
 def needed_files(folder: Path) -> list[Path]:
     """Every model file that will be used. Stops with a plain list if one is missing."""
     folder = Path(folder)
@@ -74,13 +77,18 @@ class Engine:
         self.order = self.order.to(self.device, self.kind)
 
     def hear(self, voice: np.ndarray) -> np.ndarray:
-        """steps x layers x size, 50 steps a second, cut to the voice's real length."""
+        """steps x layers x size, 50 steps a second, cut to the voice's real length.
+
+        The first seconds of whatever it listens to come out wrong: with nothing before a clip the mouth opened about a
+        third less in the first pictures (tested on a painting). So ten seconds go in front of every piece and are thrown
+        away again: silence before the voice begins, and the voice itself where a long one is heard in several pieces."""
         torch, parts = self.torch, []
+        ready = np.concatenate([np.zeros(BEFORE * RATE, np.float32), voice])
         with torch.no_grad():
-            for a in range(0, len(voice), 30 * RATE):
-                mel = self.features(voice[a:a + 30 * RATE], sampling_rate=RATE, return_tensors="pt").input_features
+            for a in range(0, len(voice), (30 - BEFORE) * RATE):
+                mel = self.features(ready[a:a + 30 * RATE], sampling_rate=RATE, return_tensors="pt").input_features
                 out = self.ears.encoder(mel.to(self.device, self.kind), output_hidden_states=True).hidden_states
-                parts.append(torch.stack(out, dim=2)[0].float().cpu().numpy())
+                parts.append(torch.stack(out, dim=2)[0, BEFORE * 50:].float().cpu().numpy())
         return np.concatenate(parts)[:math.ceil(len(voice) / RATE * 50)]
 
     def _see(self, faces: list[np.ndarray], half_hidden: bool):

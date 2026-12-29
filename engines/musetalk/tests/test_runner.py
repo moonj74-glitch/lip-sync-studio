@@ -449,6 +449,32 @@ class Better(Base):
             with self.assertRaisesRegex(RunnerError, word):
                 self.run_it(files, "w")
 
+    def test_an_old_mouth_that_fits_can_stay(self):
+        files = self.shot([drawn(i, mouth=2 if i < 8 else 20) for i in range(20)])
+        files[2].write_text(json.dumps({"faces": [MARK], "relaxed": [1], "open": [15], "keep": [[10, 14]]}))
+        said = []
+        with unittest.mock.patch.object(sound, "fullness", lambda *a: np.ones(20)):
+            r = make(*files, self.dir / "k", "none", engine=Pretend(), detail=0, log=said.append)
+        self.assertEqual(r["check"]["pictures_left_the_same"], [10, 11, 12, 13, 14])
+        self.assertEqual(r["old_mouth_kept"], [[10, 14]])
+        self.assertEqual(r["old_mouth_may_fit"], [[8, 19]])
+        self.assertTrue(any("8 to 19" in str(x) for x in said))
+        old = list(video.read_frames(video.probe(files[0])))
+        new = list(video.read_master(self.dir / "k" / "new mouth - lossless.mkv", 640, 360, 20))
+        change = [int(np.abs(a.astype(int) - b).sum()) for a, b in zip(old, new)]
+        self.assertTrue(0 < change[9] < change[8] < change[7])
+        self.assertTrue(0 < change[15] < change[16] < change[17])
+        for wrong in ([[3, 1]], [[0, 25]], [[1, 5], [5, 8]], [1, 2], "x"):
+            files[2].write_text(json.dumps({"faces": [MARK], "keep": wrong}))
+            with self.assertRaisesRegex(RunnerError, "keep"):
+                self.run_it(files, "w")
+
+    def test_keeping_never_fades_across_a_cut(self):
+        spots = [face.Spot((0, 0, 9, 9), 1, i in (0, 5)) for i in range(12)]
+        self.assertEqual(face.new_share(spots, [(5, 7)]).round(2).tolist(), [1, 1, 1, 1, 1, 0, 0, 0, .33, .67, 1, 1])
+        old = new = np.array([1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1.0])
+        self.assertEqual(face.fitting(old, new, spots), [(0, 4), (5, 8)])
+
     def test_open_without_relaxed_in_one_shot_is_refused(self):
         spots = [face.Spot((0, 0, 9, 9), 1, i in (0, 5)) for i in range(10)]
         with self.assertRaisesRegex(RunnerError, "picture 5"):
@@ -704,6 +730,21 @@ class TinyModels(Base):
         again = e.mouths([side, side], heard[[2, 40]], silence=heard[2:3], strength=1.5)
         self.assertLessEqual(np.abs(again[0].astype(int) - quiet).max(), 1)        # silence stays silence
         self.assertTrue((again[1] != loud).any())
+
+    def test_a_long_voice_is_heard_in_pieces_that_fit_together(self):
+        from types import SimpleNamespace as S
+        from engines.musetalk.model import BEFORE, Engine
+        e, before = Engine(self.build()), []
+        def features(x, **_):
+            before.append(x[:BEFORE * 16000].copy())
+            return S(input_features=torch.from_numpy(np.pad(x, (0, 480000 - len(x)))[None, ::320, None].copy()))
+        e.features, e.ears = features, S(encoder=lambda mel, **_: S(hidden_states=(mel,)))
+        voice = np.arange(1, 53 * 16000 + 1, dtype=np.float32)
+        got = e.hear(voice)[:, 0, 0]
+        self.assertTrue((got == voice[::320]).all())                 # nothing lost, doubled or moved
+        self.assertEqual(len(before), 3)
+        self.assertTrue((before[0] == 0).all())                      # silence before the voice
+        self.assertTrue((before[1] == voice[10 * 16000:20 * 16000]).all())      # then the voice itself
 
     def test_an_example_changes_the_look_and_its_own_picture_changes_nothing(self):
         from engines.musetalk.model import Engine
