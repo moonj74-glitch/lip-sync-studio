@@ -402,6 +402,53 @@ class Better(Base):
             with self.assertRaisesRegex(RunnerError, word):
                 self.run_it(files, "w")
 
+    def test_old_opening_is_read_from_the_named_pictures(self):
+        def view(gap, light=0, beside=(90, 60, 40)):
+            p = np.full((400, 340, 3), 120 + light, np.uint8)
+            p[260:, :60] = beside                                   # a microphone standing still
+            cv2.ellipse(p, (170, 290), (60, gap), 0, 0, 360, (15 + light,) * 3, -1)
+            return p
+        gaps = [2, 10, 20, 30, 40, 2]
+        lowers = [face.lower(view(g, light)) for g, light in zip(gaps, [0, 0, 0, 0, 0, 25])]
+        got = face.old_opening(lowers, [[(0, 1.0)]] * 6, [[(4, 1.0)]] * 6)
+        self.assertEqual((got[0], got[4]), (0, 1))
+        self.assertTrue((np.diff(got[:5]) > 0.1).all())
+        self.assertLess(got[5], 0.12)                               # only brighter, not open
+        self.assertTrue((face.old_opening(lowers, [[(0, 1.0)]] * 6, [[]] * 6) == 0).all())
+
+    def test_the_larger_area_comes_early_and_goes_late_but_not_across_a_cut(self):
+        spots = [face.Spot((0, 0, 9, 9), 1, i in (0, 20)) for i in range(40)]
+        old, new = np.zeros(40), np.zeros(40)
+        old[8:12], new[17:20] = 1, 1
+        got = face.wider_area(spots, old, new)
+        self.assertTrue((got[8:12] == 1).all() or got[8:12].min() > 0.95)
+        self.assertGreater(got[7], 0.8)
+        self.assertGreater(got[12], 0.8)
+        self.assertEqual(got[2], 0)
+        self.assertTrue((got[20:] == 0).all())
+        self.assertGreater(got[19], 0.95)
+        self.assertLess(np.abs(np.diff(got[:20])).max(), 0.45)
+
+    def test_jaw_area_in_a_whole_run(self):
+        files = self.shot([drawn(i, mouth=2 if i < 8 else 20) for i in range(20)])
+        x1, y1, x2, y2 = face.Mark(0, *(MARK[k] for k in ("left", "right", "nose", "chin"))).square()
+        w, h = x2 - x1, y2 - y1
+        part = lambda a, b, c, d: [round(x1 + a * w, 1), round(y1 + b * h, 1), round(x1 + c * w, 1), round(y1 + d * h, 1)]
+        mark = {**MARK, "mouth": part(.3, .6, .7, .8), "jaw": part(.25, .58, .75, .95)}
+        files[2].write_text(json.dumps({"faces": [mark], "relaxed": [1], "open": [15]}))
+        with unittest.mock.patch.object(sound, "fullness", lambda *a: np.zeros(20)):
+            r = self.run_it(files)
+        self.assertEqual(r["jaw_area_share"][0], 0)
+        self.assertEqual(r["jaw_area_share"][15], 1)
+        self.assertLess(r["areas"][0][3], 0.85)
+        self.assertGreater(r["areas"][15][3], 0.93)
+        self.assertEqual(r["check"]["spots_changed_outside_mouth_area"], 0)
+        for marks, word in (({"faces": [mark]}, "jaw"), ({"faces": [{**mark, "jaw": part(.4, .6, .7, .8)}], "relaxed": [1], "open": [15]}, "lies inside"),
+                            ({"faces": [{**mark, "jaw": part(.25, .58, .75, 1.2)}], "relaxed": [1], "open": [15]}, "inside the face square")):
+            files[2].write_text(json.dumps(marks))
+            with self.assertRaisesRegex(RunnerError, word):
+                self.run_it(files, "w")
+
     def test_open_without_relaxed_in_one_shot_is_refused(self):
         spots = [face.Spot((0, 0, 9, 9), 1, i in (0, 5)) for i in range(10)]
         with self.assertRaisesRegex(RunnerError, "picture 5"):

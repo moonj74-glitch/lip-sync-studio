@@ -35,6 +35,7 @@ class Mark:
     chin: float
     mouth: tuple[float, float, float, float] | None = None     # left, top, right, bottom on the picture
     cut: bool = False                                          # a new shot begins here
+    jaw: tuple[float, float, float, float] | None = None       # the larger part that may change while a mouth is open
     room: float = 0.0                                          # extra room below the chin for the jaw to drop
 
     def box(self) -> tuple[float, float, float, float]:
@@ -46,11 +47,12 @@ class Mark:
         half = (self.chin - self.nose) * (1 + self.room)
         return self.left, self.nose - half, self.right, self.nose + half * (1 + 2 * CHIN_MARGIN)
 
-    def area(self, kind: str) -> tuple[float, float, float, float]:
-        if self.mouth is None:
+    def area(self, kind: str, wide: bool = False) -> tuple[float, float, float, float]:
+        part = self.jaw if wide and self.jaw else self.mouth
+        if part is None:
             return AREAS[kind]
         x1, y1, x2, y2 = self.square()
-        a, b, c, d = self.mouth
+        a, b, c, d = part
         return (a - x1) / (x2 - x1), (b - y1) / (y2 - y1), (c - x1) / (x2 - x1), (d - y1) / (y2 - y1)
 
 
@@ -71,27 +73,30 @@ def read_marks(path: Path, width: int, height: int, frames: int, room: float = 0
         try:
             frame = row["frame"]
             v = [row[k] for k in FIELDS]
-            mouth, cut = row.get("mouth"), row.get("cut", False)
+            mouth, jaw, cut = row.get("mouth"), row.get("jaw"), row.get("cut", False)
         except (KeyError, TypeError, AttributeError) as exc:
             raise RunnerError(f"Mark {n} needs frame, left, right, nose and chin.") from exc
-        unknown = set(row) - {"frame", "mouth", "cut", *FIELDS}
+        unknown = set(row) - {"frame", "mouth", "jaw", "cut", *FIELDS}
         if unknown:
             raise RunnerError(f"Mark {n} has something unknown in it: {', '.join(sorted(unknown))}.")
         if type(frame) is not int or not 0 <= frame < frames:
             raise RunnerError(f"Mark {n}: picture {frame!r} is not in this clip (0 to {frames - 1}).")
         if not isinstance(cut, bool):
             raise RunnerError(f'Mark {n}: "cut" is either true or false.')
-        if mouth is not None and (not isinstance(mouth, list) or len(mouth) != 4):
-            raise RunnerError(f'Mark {n}: "mouth" needs four numbers: left, top, right, bottom.')
-        if any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in v + (mouth or [])):
+        for word, part in (("mouth", mouth), ("jaw", jaw)):
+            if part is not None and (not isinstance(part, list) or len(part) != 4):
+                raise RunnerError(f'Mark {n}: "{word}" needs four numbers: left, top, right, bottom.')
+        if any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in v + (mouth or []) + (jaw or [])):
             raise RunnerError(f"Mark {n} has something that is not a number.")
-        m = Mark(frame, *map(float, v), tuple(map(float, mouth)) if mouth else None, cut, room)
+        m = Mark(frame, *map(float, v), tuple(map(float, mouth)) if mouth else None, cut, tuple(map(float, jaw)) if jaw else None, room)
         if not (0 <= m.left < m.right <= width and 0 <= m.nose < m.chin <= height):
             raise RunnerError(f"Mark {n} is outside the picture or upside down.")
         if m.right - m.left < 32 or m.chin - m.nose < 16:
             raise RunnerError(f"Mark {n}: the face is too small to work with.")
-        if mouth:
-            a, b, c, d = m.area("jaw")
+        if jaw and not (mouth and jaw[0] <= mouth[0] and jaw[1] <= mouth[1] and jaw[2] >= mouth[2] and jaw[3] >= mouth[3]):
+            raise RunnerError(f'Mark {n}: "jaw" is the larger area for an open mouth, so it needs a "mouth" that lies inside it.')
+        for wide in (False, True)[:bool(mouth) + bool(jaw)]:
+            a, b, c, d = m.area("jaw", wide)
             if not (LIMITS[0] <= a and LIMITS[1] <= b and c <= LIMITS[2] and d <= LIMITS[3]):
                 x1, y1, x2, y2 = m.square()
                 raise RunnerError(f"Mark {n}: the mouth area must stay below the nose line and inside the face square. The most "
@@ -219,15 +224,18 @@ def steady(spots: list[Spot]) -> list[tuple[int, int, int, int]]:
     return out
 
 
-def areas(marks: list[Mark], spots: list[Spot], kind: str) -> list[tuple[float, float, float, float]]:
-    """The part that may change in every picture. It moves evenly from one mark's to the next one's inside a shot."""
+def areas(marks: list[Mark], spots: list[Spot], kind: str, wider: np.ndarray | None = None) -> list[tuple[float, float, float, float]]:
+    """The part that may change in every picture. It moves evenly from one mark's to the next one's inside a shot, and
+    from the "mouth" to the "jaw" area by `wider` (0 to 1 for each picture)."""
     out = []
     for m, after in zip(marks, [*marks[1:], None]):
         end = after.frame if after else len(spots)
-        here = np.array(m.area(kind))
-        there = np.array(after.area(kind)) if after and not spots[after.frame].begins else here
+        here = np.array([m.area(kind), m.area(kind, True)])
+        there = np.array([after.area(kind), after.area(kind, True)]) if after and not spots[after.frame].begins else here
         for i in range(end - m.frame):
-            out.append(tuple(np.round(here + (there - here) * i / (end - m.frame), 3).tolist()))
+            small, large = here + (there - here) * i / (end - m.frame)
+            part = 0.0 if wider is None else float(wider[m.frame + i])
+            out.append(tuple(np.round(small + (large - small) * part, 3).tolist()))
     return out
 
 
@@ -357,6 +365,44 @@ def mix_examples(spots: list[Spot], calm: list, wide: list, opening: np.ndarray)
         part = float(opening[i]) if b else 0.0
         out.append([(k, v * (1 - part)) for k, v in a if part < 1] + [(k, v * part) for k, v in b if part > 0])
     return out
+
+
+def lower(face: np.ndarray) -> np.ndarray:
+    """The lower half of the face square, small, for telling how far the old mouth is open."""
+    part = face[face.shape[0] // 2:]
+    return cv2.GaussianBlur(cv2.resize(part, (48, 48), interpolation=cv2.INTER_AREA).astype(np.float32), (0, 0), 1.0)
+
+
+def old_opening(lowers: list[np.ndarray], calm: list, wide: list) -> np.ndarray:
+    """How far the OLD mouth is open in every picture: 0 as in the relaxed picture, 1 as in the open one, or between.
+
+    It is the place of the picture on the straight line between those two, so what does not change between them (a beard,
+    a microphone standing still) does not count, and an even change of light is taken out first."""
+    out = np.zeros(len(lowers))
+    for i, (a, b) in enumerate(zip(calm, wide)):
+        if a and b:
+            shut, wide_open = (sum(lowers[k] * v for k, v in some) for some in (a, b))
+            shut, wide_open, now = (x - x.mean(axis=(0, 1)) for x in (shut, wide_open, lowers[i]))
+            way = wide_open - shut
+            size = float((way * way).sum())
+            if size > 1:
+                out[i] = min(1.0, max(0.0, float(((now - shut) * way).sum()) / size))
+    return out
+
+
+def wider_area(spots: list[Spot], old: np.ndarray, new: np.ndarray) -> np.ndarray:
+    """0 for the small area, 1 for the large one. The large one is there wherever the old or the new mouth is well open,
+    begins a little before and ends a little after, and never reaches across a cut."""
+    want = np.clip((np.maximum(old, new) - 0.15) / 0.35, 0, 1)
+    want = want * want * (3 - 2 * want)
+    starts = [i for i, s in enumerate(spots) if s.begins] + [len(spots)]
+    out = np.zeros(len(spots))
+    near = np.exp(-0.5 * (np.arange(-3, 4) / 1.2) ** 2)
+    for a, b in zip(starts, starts[1:]):
+        block = np.pad(want[a:b], 5, mode="edge")
+        most = np.array([block[k - 2:k + 3].max() for k in range(2, len(block) - 2)])      # two pictures more on both sides
+        out[a:b] = np.convolve(most, near / near.sum(), "valid")
+    return np.clip(out, 0, 1)
 
 
 def blend(picture: np.ndarray, made: np.ndarray, box, mask: np.ndarray) -> np.ndarray:

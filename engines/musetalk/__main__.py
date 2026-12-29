@@ -141,6 +141,8 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
         raise RunnerError('With "open" pictures, "relaxed" ones must be named too.')
     if set(relaxed) & set(wide):
         raise RunnerError(f"Picture {min(set(relaxed) & set(wide))} is named as relaxed and as open. It can only be one.")
+    if any(m.jaw for m in marks) and not wide:
+        raise RunnerError('A "jaw" area needs "relaxed" and "open" pictures. They show when a mouth is open.')
     if batch < 1:
         raise RunnerError("--batch must be 1 or more.")
     seconds = Fraction(clip.frames) / clip.fps
@@ -161,7 +163,25 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
         used = {str(p.relative_to(models)).replace("\\", "/"): video.digest(p) for p in model.needed_files(Path(models))}
     log(f"{clip.frames} pictures at {clip.fps} a second, {clip.width}x{clip.height}. Following the face...")
     boxes, spots = plan(clip, marks, lowest)
-    areas = face.areas(marks, spots, kind)
+    shares: list = [[] for _ in range(clip.frames)]
+    lent: dict[int, np.ndarray] = {}
+    opened = old_open = wider = np.zeros(clip.frames)
+    if relaxed:
+        poses, lowers = [], []
+        for i, picture in enumerate(video.read_frames(clip)):
+            view = face.crop(picture, boxes[i])
+            poses.append(face.pose(view))
+            lowers.append(face.lower(view))
+            if i in relaxed or i in wide:
+                lent[i] = view
+        shares = face.choose_examples(spots, poses, relaxed)
+        if wide:
+            calm, ajar = shares, face.choose_examples(spots, poses, wide)
+            opened = sound.fullness(voice, clip.frames, clip.fps, shift_ms, lead_in) * opening
+            shares = face.mix_examples(spots, calm, ajar, opened)
+            old_open = face.old_opening(lowers, calm, ajar)
+            wider = face.wider_area(spots, old_open, opened)
+    areas = face.areas(marks, spots, kind, wider)
     masks = Masks(boxes, areas)
     weakest = round(min(s.score for s in spots), 4)
     if look:
@@ -177,20 +197,6 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
         quiet = sound.windows(engine.hear(np.zeros(2 * sound.RATE, np.float32)), 48, Fraction(24))
         more = {"silence": quiet[24:25], "strength": strength}
 
-    shares: list = [[] for _ in range(clip.frames)]
-    lent: dict[int, np.ndarray] = {}
-    opened = np.zeros(clip.frames)
-    if relaxed:
-        poses = []
-        for i, picture in enumerate(video.read_frames(clip)):
-            view = face.crop(picture, boxes[i])
-            poses.append(face.pose(view))
-            if i in relaxed or i in wide:
-                lent[i] = view
-        shares = face.choose_examples(spots, poses, relaxed)
-        if wide:
-            opened = sound.fullness(voice, clip.frames, clip.fps, shift_ms, lead_in) * opening
-            shares = face.mix_examples(spots, shares, face.choose_examples(spots, poses, wide), opened)
     put_back = face.Detail(detail)
 
     with results as folder:
@@ -237,6 +243,8 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
             "marks_sha256": video.digest(Path(marks_path)), "mouth_area": kind, "shift_ms": shift_ms, "strength": strength,
             "jaw_room": jaw_room, "detail": detail, "example_for_each_picture": [[[k, round(v, 3)] for k, v in some] for some in shares] if relaxed else "none named",
             "opening": opening if wide else "no open picture named", "opening_for_each_picture": [round(float(v), 3) for v in opened] if wide else [],
+            "old_mouth_opening": [round(float(v), 3) for v in old_open] if wide else [],
+            "jaw_area_share": [round(float(v), 3) for v in wider] if any(m.jaw for m in marks) else [],
             "batch": batch, "weakest_face_match": weakest, "boxes": [list(b) for b in boxes], "areas": [list(a) for a in areas],
             "check": checked, "seconds_taken": round(time.time() - began, 1), "graphics_memory_bytes": engine.memory(),
             "files": {n: video.digest(folder / n) for n in (MASTER, WATCH, SHEET)},

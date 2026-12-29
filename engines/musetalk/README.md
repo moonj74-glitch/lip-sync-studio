@@ -1,8 +1,8 @@
-# MuseTalk runner (0.5.0, test version)
+# MuseTalk runner (0.6.0, test version)
 
 Gives a singing face in a finished video clip a new mouth that follows the voice. For comparing with the paid lip-sync services. It is separate from the drawn-mouth route in `lipsync` and changes nothing there.
 
-**State, 2026-12-29:** 0.3.0 ran with the real model on Jason's PC (RTX 4070 Laptop, 8 GB) on three shots, 53 to 87 seconds for 3 to 6 seconds of video, 2.3 GB of graphics memory. Good on a face seen from the front. Weak where the old mouth was wide open: the old jaw stayed under the new mouth. 0.4.0 ran on the same shots and was better on two of the three; loud notes still opened too little. 0.5.0 is made for that ("open" pictures); so far it was tested with the real model on a public-domain painting only. Whether it is good enough: Jason decides by eye.
+**State, 2026-12-29:** 0.3.0 ran with the real model on Jason's PC (RTX 4070 Laptop, 8 GB) on three shots, 53 to 87 seconds for 3 to 6 seconds of video, 2.3 GB of graphics memory. Good on a face seen from the front. Weak where the old mouth was wide open: the old jaw stayed under the new mouth. 0.4.0 ran on the same shots and was better on two of the three; loud notes still opened too little. 0.5.0 is made for that ("open" pictures), and 0.6.0 lets the area over the chin grow by itself while a mouth is open; so far both were tested with the real model on a public-domain painting only. Whether it is good enough: Jason decides by eye.
 
 ## What it uses
 
@@ -52,6 +52,8 @@ FFmpeg 5.1 or newer is needed; it is found the same way as for Lip Sync Studio. 
    The model copies how far the mouth is open mostly from its example, not from the voice. With closed examples only, loud notes stay nearly shut; with an open one alone, the mouth hangs open in silence. With both, the runner moves between them as the voice swells and fades. Choose a natural singing "ah" with clean lips and teeth and nothing in front of it, held like the relaxed pictures, not the widest shout. Every shot with an open picture needs a relaxed one too. The marked mouth area must have room for the open mouth. `--opening 0.7` makes it open less. How open it asked for in every picture is in the record. It follows how strong the voice is where open vowels are strong; it does not read words.
 
    On a turned face, also say where the mouth is, so only that part changes: `"mouth": [540, 340, 690, 445]` (left, top, right, bottom of the part that may change, in picture spots). It must be below the nose line and inside the face square; if not, the message says the most it can be. Make it a little larger than the open mouth.
+
+   **When the old jaw hangs open below that area**, add a second, larger one to the same mark: `"jaw": [525, 330, 705, 490]`. It must contain the `mouth` area and may reach to the chin edge. The runner uses the small area while both mouths are closed and lets it grow while the old or the new mouth is open, so the old lip does not show and the beard is left alone the rest of the time. It needs `"relaxed"` and `"open"` pictures; it reads from them how far the old mouth is open. Give it to every mark of the shot. Keep it off a microphone: everything inside it may be repainted.
 
    `left` and `right` are the edges of the face at the cheeks. `nose` is the height of the nose ridge a little below the eyes, about a third of the way up from the tip. `chin` is the lowest point of the chin. Picture 0 must be marked. Add another mark where the head turns: between two marks the square and the mouth area move evenly from one to the other. Where a new shot begins, add `"cut": true` to its mark.
 
@@ -112,6 +114,6 @@ The clip, the voice and the song must be the same piece: same beginning, same le
 python -m unittest engines.musetalk.tests.test_runner
 ```
 
-49 tests. The five with tiny models are left out when PyTorch is not installed.
+52 tests. The five with tiny models are left out when PyTorch is not installed.
 
 The model steps in `model.py` follow MuseTalk 1.5, MIT License, Copyright (c) 2024 Tencent Music Entertainment Group.
