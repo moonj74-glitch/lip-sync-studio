@@ -377,7 +377,8 @@ class Better(Base):
         half = int(np.argmax(got > 0.5))
         self.assertLessEqual(abs(half - 24), 1)                      # opens where the note starts
         later = sound.fullness(voice, 96, Fraction(24), lead_in=1.0)
-        self.assertLess(np.abs(later - got[24:]).max(), 0.01)        # a lead-in only moves the start
+        self.assertLess(np.abs(later - got[24:])[1:].max(), 0.01)    # a lead-in only moves the start; its silence shuts no first picture
+        self.assertGreater(later[0], got[24])
         self.assertLess(np.abs(sound.fullness(voice, 100, Fraction(24), shift_ms=250) - got[6:106]).max(), 0.01)
 
     def test_the_example_opens_with_the_voice(self):
