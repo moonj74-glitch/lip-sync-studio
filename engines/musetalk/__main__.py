@@ -238,6 +238,7 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
         return {"sheet": str(results.folder / SHEET), "weakest_match": weakest}
 
     from .model import Engine, from_side, to_side
+    ours = engine is None
     engine = engine or Engine(Path(models), half=half)
     heard = sound.windows(engine.hear(voice), clip.frames, clip.fps, shift_ms, lead_in)
     more = {}
@@ -279,6 +280,8 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
                     log(f"  {i + 1} of {clip.frames}")
             if waiting:
                 finish_waiting()
+            if ours:
+                engine.rest()
             wider_by, opened_by = [None] * clip.frames, [0.0] * clip.frames
             if open_more:
                 full = envelope

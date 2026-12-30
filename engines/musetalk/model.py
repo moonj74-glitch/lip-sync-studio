@@ -6,6 +6,7 @@ a random one near it, as in their training. The same input therefore gives the s
 """
 from __future__ import annotations
 
+import gc
 import json
 import hashlib
 import math
@@ -58,17 +59,20 @@ class Engine:
         half = (self.device != "cpu") if half is None else half
         self.kind = torch.float16 if half else torch.float32
         config = json.loads((folder / "musetalkV15/musetalk.json").read_text(encoding="utf-8"))
-        # weights_only: the file may hold numbers, never program code. The empty model and mmap keep the big file from
-        # being in memory twice.
+        # weights_only: the file may hold numbers, never program code. The empty model keeps the big file from being in
+        # memory twice. On a card each piece goes straight there: on Windows mmap sets the whole 3.4 GB aside as well.
         with torch.device("meta"):
             self.unet = UNet2DConditionModel(**{k: v for k, v in config.items() if not k.startswith("_")})
-        self.unet.load_state_dict(torch.load(folder / "musetalkV15/unet.pth", map_location="cpu", weights_only=True, mmap=True),
+        self.unet.load_state_dict(torch.load(folder / "musetalkV15/unet.pth", map_location=self.device, weights_only=True,
+                                             mmap=self.device == "cpu"),
                                   assign=True)
         self.vae = AutoencoderKL.from_pretrained(folder / "sd-vae", local_files_only=True)
         self.ears = WhisperModel.from_pretrained(folder / "whisper", local_files_only=True)
         self.features = WhisperFeatureExtractor.from_pretrained(folder / "whisper", local_files_only=True)
         for part in (self.unet, self.vae, self.ears):
             part.to(self.device, self.kind).eval().requires_grad_(False)
+        if self.device.startswith("cuda"):
+            torch.cuda.empty_cache()
         size = self.unet.config.cross_attention_dim
         length = 10 * (self.ears.config.encoder_layers + 1)
         place = torch.arange(length).float()[:, None] * torch.exp(torch.arange(0, size, 2).float() * (-math.log(10000.0) / size))
@@ -142,6 +146,13 @@ class Engine:
             raise RunnerError("The model gave damaged pictures (not a number). Run again with --full-precision.")
         made = ((made / 2 + 0.5).clamp(0, 1) * 255).round().byte().permute(0, 2, 3, 1).cpu().numpy()
         return list(made)
+
+    def rest(self) -> None:
+        """Lets go of the model. Making the video files after it needs that room."""
+        self.unet = self.vae = self.ears = None
+        gc.collect()
+        if self.device.startswith("cuda"):
+            self.torch.cuda.empty_cache()
 
     def memory(self) -> int | None:
         return int(self.torch.cuda.max_memory_allocated()) if self.device.startswith("cuda") else None

@@ -20,6 +20,7 @@ from engines.musetalk import RunnerError, face, sound, video
 ROOT = Path(__file__).resolve().parent.parent
 WIDE = 1280
 MASTER, WATCH, RECORD, FACES = "new mouth - lossless.mkv", "new mouth - to watch.mp4", "record.json", "marked faces.png"
+SHORT = "The computer is probably short of memory. Close some programs and try again. Your marks are kept."
 
 
 def write(path: Path, data) -> None:
@@ -227,7 +228,7 @@ class Job:
             write(path, marks)
             cmd = [sys.executable, "-u", "-m", self.engine, str(shot.clip.path), str(shot.voice), str(path), str(out),
                    "--models", str(models)]
-            cmd += ["--look"] if look else ["--open-more", str(float(open_more)), "--detail", str(float(detail)), "--song", str(shot.song or shot.voice)]
+            cmd += ["--look"] if look else ["--open-more", str(float(open_more)), "--detail", str(float(detail)), "--song", str(shot.song or shot.voice), "--batch", "2"]
             cmd += ["--fit"] if shot.fit else []
             self.stopped = False
             self.state = {"busy": True, "what": "look" if look else "run", "done": 0, "of": shot.clip.frames, "problem": "",
@@ -263,7 +264,11 @@ class Job:
             left = f" A half-made folder is still there: {half}" if half.exists() else " Nothing half made was kept."
             result = {"problem": "Stopped." + left, "result": ""}
         elif code or not out.is_dir():
-            result = {"problem": problem or "It stopped without saying why. Its last words: " + " | ".join(last), "result": ""}
+            if not problem:
+                problem = "It stopped without saying why. " + SHORT + " Its last words: " + " | ".join(last)
+            elif re.search(r"out of memory|malloc of size|not enough memory", problem + " ".join(last), re.I):
+                problem = SHORT
+            result = {"problem": problem, "result": ""}
         else:
             result = {"problem": "", "result": out.name}
         self.state = {**self.state, **result, "busy": False}

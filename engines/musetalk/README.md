@@ -1,4 +1,4 @@
-# MuseTalk runner (0.10.0, test version)
+# MuseTalk runner (0.10.1, test version)
 
 Gives a singing face in a finished video clip a new mouth that follows the voice. For comparing with the paid lip-sync services. It is separate from the drawn-mouth route in `lipsync` and changes nothing there.
 

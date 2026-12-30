@@ -108,6 +108,14 @@ class Window(Base):
         self.do("run")
         self.assertIn("relaxed", self.finished()["problem"])
 
+    def test_short_of_memory_is_said_plainly(self):
+        self.studio.job.engine = "singer.tests.pretend_short"
+        self.ready()
+        self.do("run")
+        said = self.finished()["problem"]
+        self.assertIn("short of memory", said)
+        self.assertNotIn("CUDA", said)
+
     def test_plain_refusals(self):
         self.do("marks", fails="Choose a video", marks=EMPTY)
         self.do("open", fails="No video file here", clip="nowhere.mp4", voice=str(self.files[1]))

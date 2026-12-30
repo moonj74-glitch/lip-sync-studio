@@ -135,5 +135,6 @@ c. ~~Simple preview UI~~ done in v0.2 as `work\preview.html`. Next step there: d
 - `singer/`: `shot.py` (one shot: files, marks, tries, and the engine run as its own process so Stop works), `__main__.py` (a page served to this computer only, with a key; other websites and other hosts are refused), `page.html` (no outside files). Started by `new_mouth.bat`.
 - The engine is only called through its own command, so all its checks stay in force. A try is the same run with every other picture set to stay as it was; engine 0.10.0 does not send those to the model.
 - Marks and tries live in `~/Lip Sync Studio Work/<clip name> <key from both files>`. "Keep" copies beside the clip under a new number and never writes over anything.
-- Tests: `python -m unittest singer.tests.test_singer` (drawn faces, a stand-in for the model). NOT tested: Windows, the file chooser window, a person using it.
+- Tests: `python -m unittest singer.tests.test_singer` (drawn faces, a stand-in for the model). NOT tested: a person using it.
+- Tried on Jason's PC, 2026-12-29 (Claude Code PC seat, Opus 5.6): it ran out of memory beside his other programs. Engine 0.10.1 needs 5.7 GB at most instead of 8.3 (no spare math threads, the model goes straight to the card, and is let go before the video files are made), with the same 112 pictures to the last value. The window asks for two pictures at a time and says plainly when memory is short.
 - "Places to look first" come from the record (weak face match, widest opening, quick changes). They do not judge the mouth.
