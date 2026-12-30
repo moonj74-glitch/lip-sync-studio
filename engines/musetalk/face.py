@@ -281,6 +281,7 @@ class Detail:
     stays as the model made it."""
     NEAR = 35.0
     SHARP = 8
+    ROW = 12.0
 
     def __init__(self, amount: float = 1.0):
         self.amount = min(1.0, max(0.0, amount))
@@ -308,7 +309,10 @@ class Detail:
                 source = cv2.resize(source, (w, h), interpolation=cv2.INTER_CUBIC)
             its_soft, its_fine = self._split(source, reach)
             away = np.abs(cv2.GaussianBlur(its_soft - soft, (0, 0), reach)).max(axis=2)
-            same = np.exp(-(away / self.NEAR) ** 2)
+            # An old row of teeth is thin, so the blur above hides it. Along the lips it stays; hairs average out.
+            row = cv2.GaussianBlur(source.astype(np.float32) - made, (0, 0), sigmaX=2.5 * reach, sigmaY=0.35 * reach)
+            row = np.maximum(np.abs(row).max(axis=2) - self.ROW, 0)
+            same = np.exp(-(np.maximum(away, row) / self.NEAR) ** 2)
             same = cv2.GaussianBlur(cv2.erode(same, np.ones((3, 3)), iterations=max(1, round(reach))), (0, 0), reach)
             part = same ** self.SHARP * share
             total += part
