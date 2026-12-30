@@ -64,7 +64,14 @@ def fullness(voice: np.ndarray, frames: int, fps: Fraction, shift_ms: float = 0.
     near = np.exp(-0.5 * (np.arange(-16, 17) / 4) ** 2)          # 20 ms: a quick "p" between two vowels still closes
     x = np.convolve(np.pad(x, 16), near / near.sum(), "valid")
     at = np.array([step_for(f, fps, shift_ms, lead_in) + 1 for f in range(frames)]) / STEPS
-    return np.interp(at, np.arange(count) * hop / RATE, x, left=0, right=0)
+    result = np.interp(at, np.arange(count) * hop / RATE, x, left=0, right=0)
+    # Smoothing must not invent singing during a fully silent display interval.
+    edges = np.rint((np.arange(frames + 1) / float(fps) + lead_in + shift_ms / 1000) * RATE)
+    edges = np.clip(edges, 0, len(voice)).astype(int)
+    for i, (a, b) in enumerate(zip(edges, edges[1:])):
+        if not np.any(voice[a:b]):
+            result[i] = 0.0
+    return result
 
 
 def length(path: Path) -> tuple[float, float]:

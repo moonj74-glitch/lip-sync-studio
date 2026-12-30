@@ -122,6 +122,8 @@ class Follower:
 
     def __init__(self, marks: list[Mark], lowest: float = 0.6, scales=(0.96, 0.98, 1.0, 1.02, 1.04)):
         self.marks, self.first = {m.frame: m for m in marks}, marks[0]
+        if not isinstance(lowest, (int, float)) or not 0 < lowest <= 1:
+            raise RunnerError("--lowest-match must be above 0 and at most 1.")
         self.lowest, self.scales = lowest, scales
         self.mark = self.pattern = None
         self.spots: list[Spot] = []
@@ -463,7 +465,7 @@ def wider_area(spots: list[Spot], old: np.ndarray, new: np.ndarray) -> np.ndarra
     for a, b in zip(starts, starts[1:]):
         block = np.pad(want[a:b], 6, mode="edge")
         most = np.array([block[k - 3:k + 4].max() for k in range(3, len(block) - 3)])      # three pictures more on both sides
-        out[a:b] = np.convolve(most, near / near.sum(), "valid")
+        out[a:b] = np.maximum(want[a:b], np.convolve(most, near / near.sum(), "valid"))
     return np.clip(out, 0, 1)
 
 
@@ -499,7 +501,7 @@ def find_opening(new: np.ndarray, mask: np.ndarray) -> tuple[float, float, float
     best = None
     for x, y, w, h, size in stats[1:count]:
         # what touches a side is a microphone or the background; a mouth is wider than it is high
-        if size >= 0.0004 * new.shape[0] * new.shape[1] and x > 0 and x + w < x2 - x1 and w > 0.8 * h and (best is None or size > best[0]):
+        if size >= 0.0004 * new.shape[0] * new.shape[1] and x > 0 and x + w < x2 - x1 and 0.8 * h < w < 18 * h and (best is None or size > best[0]):
             best = size, (x1 + x + w / 2, float(y1 + y), float(h), float(w))
     return best and best[1]
 
@@ -529,7 +531,12 @@ def plan_opening(found: list, boxes, spots: list[Spot], full: np.ndarray, most: 
         amount = np.minimum(_smooth(asked, 0.033 * fps), asked) * high
         for i in range(b - a):
             if amount[i] > 0.05:
-                out[a + i] = (*(steady_[i] * size[i]), float(amount[i]))
+                place = steady_[i] * size[i]
+                x, y, h, w = found[a + i]
+                # Never put the center of a smoothed warp outside this frame's gap.
+                if abs(place[0] - x) > w / 2 or not y <= place[1] + place[2] / 2 <= y + h:
+                    place = (x, y, h, w)
+                out[a + i] = (*place, float(amount[i]))
     return out
 
 

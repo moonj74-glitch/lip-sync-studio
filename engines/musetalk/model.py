@@ -90,7 +90,7 @@ class Engine:
                 mel = self.features(ready[a:a + 30 * RATE], sampling_rate=RATE, return_tensors="pt").input_features
                 out = self.ears.encoder(mel.to(self.device, self.kind), output_hidden_states=True).hidden_states
                 parts.append(torch.stack(out, dim=2)[0, BEFORE * 50:].float().cpu().numpy())
-        return np.concatenate(parts)[:math.ceil(len(voice) / RATE * 50)]
+        return np.concatenate(parts)[:(len(voice) * 50 + RATE - 1) // RATE]
 
     def _see(self, faces: list[np.ndarray], half_hidden: bool):
         torch = self.torch

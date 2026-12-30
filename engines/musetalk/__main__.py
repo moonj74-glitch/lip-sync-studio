@@ -180,6 +180,26 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
     shares: list = [[] for _ in range(clip.frames)]
     lent: dict[int, np.ndarray] = {}
     opened = old_open = wider = np.zeros(clip.frames)
+    envelope = None
+    if wide or open_more:
+        envelope = sound.fullness(voice, clip.frames, clip.fps, shift_ms, lead_in)
+        cuts = [i for i, s in enumerate(spots) if i and s.begins]
+        if cuts:
+            # Bound cross-cut energy without amplifying quieter shots.
+            origin = lead_in + shift_ms / 1000
+            for a, b in zip([0, *cuts], [*cuts, clip.frames]):
+                start = origin + float(a / clip.fps)
+                stop = origin + float(b / clip.fps)
+                lo = max(0, round(start * sound.RATE)) if a else 0
+                hi = min(len(voice), round(stop * sound.RATE)) if b < clip.frames else len(voice)
+                if lo >= hi or not np.any(voice[lo:hi]):
+                    envelope[a:b] = 0
+                    continue
+                # Keep the absolute 50 Hz phase, even for fractional picture rates.
+                grid = lo // 320 * 320 - 1920
+                local = np.pad(voice[lo:hi], (lo - grid, 1920), mode="reflect")
+                bound = sound.fullness(local, b-a, clip.fps, 0, start - grid / sound.RATE)
+                envelope[a:b] = np.minimum(envelope[a:b], bound[:b-a])
     if relaxed:
         poses, lowers = [], []
         for i, picture in enumerate(video.read_frames(clip)):
@@ -191,7 +211,7 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
         shares = face.choose_examples(spots, poses, relaxed)
         if wide:
             calm, ajar = shares, face.choose_examples(spots, poses, wide)
-            opened = sound.fullness(voice, clip.frames, clip.fps, shift_ms, lead_in) * opening
+            opened = envelope * opening
             opened = np.where([bool(k) for k in ajar], opened, 0.0)
             starts = [i for i, s in enumerate(spots) if s.begins] + [clip.frames]
             for a, b in zip(starts, starts[1:]):
@@ -202,6 +222,10 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
             shares = face.mix_examples(spots, calm, ajar, opened)
             old_open = face.old_opening(lowers, calm, ajar)
             wider = face.wider_area(spots, old_open, opened)
+            jaw_frames = {m.frame for m in marks if m.jaw}
+            for a, b in zip(starts, starts[1:]):
+                if a not in jaw_frames:
+                    wider[a:b] = 0.0
     areas = face.areas(marks, spots, kind, boxes, wider)
     masks = Masks(boxes, areas, face.new_share(spots, keep), free)
     fits = face.fitting(old_open, opened, spots) if wide else []
@@ -237,7 +261,7 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
             if len(made) != len(waiting):
                 raise RunnerError(f"The model gave {len(made)} mouths for {len(waiting)} pictures.")
             for (i, _), mouth, seen in zip(waiting, made, given):
-                if np.abs(mouth.astype(int) - seen).max() <= 1:
+                if masks.share[i] and np.abs(mouth.astype(int) - seen).max() <= 1:
                     raise RunnerError(f"The model gave picture {i} back as it was. It made no mouth.")
                 painted[i] = mouth
                 if open_more:
@@ -257,7 +281,7 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
                 finish_waiting()
             wider_by, opened_by = [None] * clip.frames, [0.0] * clip.frames
             if open_more:
-                full = sound.fullness(voice, clip.frames, clip.fps, shift_ms, lead_in)
+                full = envelope
                 wider_by = face.plan_opening(found, boxes, spots, full, open_more, float(clip.fps))
             writer = video.Writer(folder / MASTER, clip)
             for i, picture in enumerate(video.read_frames(clip)):
@@ -293,7 +317,10 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
             "marks_sha256": video.digest(Path(marks_path)), "mouth_area": kind, "shift_ms": shift_ms, "strength": strength,
             "jaw_room": jaw_room, "detail": detail, "example_for_each_picture": [[[k, round(v, 3)] for k, v in some] for some in shares] if relaxed else "none named",
             "opening": opening if wide else "no open picture named", "opening_for_each_picture": [round(float(v), 3) for v in opened] if wide else [],
-            "open_more": open_more, "opened_wider_by_spots": [round(k * float(masks.share[i]), 1) for i, k in enumerate(opened_by)] if open_more else [],
+            "open_more": open_more,
+            "opened_wider_by_spots": [round(k, 1) for k in opened_by] if open_more else [],
+            "opening_units": "painted lip displacement before mask and opacity, not measured final lip motion",
+            "new_mouth_share": masks.share.tolist(),
             "old_mouth_opening": [round(float(v), 3) for v in old_open] if wide else [],
             "old_mouth_kept": [list(k) for k in keep], "old_mouth_may_fit": [list(k) for k in fits],
             "jaw_area_share": [round(float(v), 3) for v in wider] if any(m.jaw for m in marks) else [],

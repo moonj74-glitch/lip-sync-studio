@@ -175,7 +175,7 @@ def viewing_copy(master: Path, clip: Clip, sound: Path | None, output: Path) -> 
         cmd += ["-map", "0:v:0", "-an"]
     cmd += ["-vf", f"{even}scale=out_color_matrix={clip.matrix}:out_range=limited:flags=accurate_rnd+full_chroma_int,format=yuv420p",
             "-c:v", "libx264", "-crf", "14", "-preset", "slow", "-colorspace", tag, "-color_range", "tv",
-            "-frames:v", str(clip.frames), "-movflags", "+faststart", str(output)]
+            "-movflags", "+faststart", str(output)]
     tools.run(cmd, "Making the viewing copy")
     made = probe(output)
     if (made.frames, made.fps) != (clip.frames, clip.fps):
