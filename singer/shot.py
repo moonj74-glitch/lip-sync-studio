@@ -19,6 +19,7 @@ from engines.musetalk import RunnerError, face, sound, video
 
 ROOT = Path(__file__).resolve().parent.parent
 WIDE = 1280
+NEEDS = 5             # GB of free memory. Below that the model died without a word on Jason's computer.
 MASTER, WATCH, RECORD, FACES = "new mouth - lossless.mkv", "new mouth - to watch.mp4", "record.json", "marked faces.png"
 
 
@@ -119,7 +120,7 @@ class Shot:
             if f.is_dir() and re.fullmatch(r"try \d+", f.name) and (f / RECORD).is_file():
                 try:
                     r = json.loads((f / RECORD).read_text(encoding="utf-8"))
-                    out.append({"name": f.name, "seconds": r["seconds_taken"], "open_more": r["open_more"], "detail": r["detail"],
+                    out.append({"name": f.name, "seconds": r["seconds_taken"], "open_more": r["open_more"], "detail": r["detail"], "teeth": r.get("lower_teeth_shaded", 0),
                                 "with": r["made_with"], "look": places(r), "new": [i for i, s in enumerate(r["new_mouth_share"]) if s]})
                 except (OSError, ValueError, KeyError):
                     continue
@@ -202,16 +203,33 @@ def places(r: dict) -> list[dict]:
     return out[:12]
 
 
+def free_memory() -> float | None:
+    """Free memory of this computer in GB, or None where it cannot be asked."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(n, ctypes.c_ulonglong) for n in (
+                    "total", "free", "total_page", "free_page", "total_virtual", "free_virtual", "extended")]
+            s = Status(length=ctypes.sizeof(Status))
+            return s.free / 2 ** 30 if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s)) else None
+        with open("/proc/meminfo") as f:
+            return next(int(line.split()[1]) / 2 ** 20 for line in f if line.startswith("MemAvailable"))
+    except (OSError, StopIteration, ValueError, AttributeError):
+        return None
+
+
 class Job:
     """One run of the engine at a time, in its own process, so it can be stopped."""
     engine = "engines.musetalk"
 
     def __init__(self):
         self.lock, self.proc = threading.Lock(), None
-        self.state = {"busy": False, "what": "", "done": 0, "of": 0, "problem": "", "result": "", "since": 0.0}
+        self.state = {"busy": False, "note": "", "what": "", "done": 0, "of": 0, "problem": "", "result": "", "since": 0.0}
         self.stopped = False
 
-    def start(self, shot: Shot, models: Path, only=None, look=False, open_more=0.0, detail=1.0) -> None:
+    def start(self, shot: Shot, models: Path, only=None, look=False, open_more=0.0, detail=1.0, teeth=1.0) -> None:
         with self.lock:
             if self.state["busy"]:
                 raise RunnerError("It is still working on the last one.")
@@ -227,10 +245,13 @@ class Job:
             write(path, marks)
             cmd = [sys.executable, "-u", "-m", self.engine, str(shot.clip.path), str(shot.voice), str(path), str(out),
                    "--models", str(models)]
-            cmd += ["--look"] if look else ["--open-more", str(float(open_more)), "--detail", str(float(detail)), "--song", str(shot.song or shot.voice)]
+            cmd += ["--look"] if look else ["--open-more", str(float(open_more)), "--detail", str(float(detail)), "--teeth", str(float(teeth)), "--song", str(shot.song or shot.voice)]
             cmd += ["--fit"] if shot.fit else []
             self.stopped = False
-            self.state = {"busy": True, "what": "look" if look else "run", "done": 0, "of": shot.clip.frames, "problem": "",
+            self.free = free_memory()
+            low = not look and self.free is not None and self.free < NEEDS
+            self.state = {"note": f"Only {self.free:.1f} GB of memory is free and about {NEEDS} is needed. If it stops, close some "
+                                  "programs and try again." if low else "", "busy": True, "what": "look" if look else "run", "done": 0, "of": shot.clip.frames, "problem": "",
                           "result": "", "since": time.time()}
             env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
             try:
@@ -263,7 +284,9 @@ class Job:
             left = f" A half-made folder is still there: {half}" if half.exists() else " Nothing half made was kept."
             result = {"problem": "Stopped." + left, "result": ""}
         elif code or not out.is_dir():
-            result = {"problem": problem or "It stopped without saying why. Its last words: " + " | ".join(last), "result": ""}
+            why = problem or ("It stopped without saying why. That happens when the computer runs out of memory. Close some programs and "
+                              "try again." + (f" Its last words: {last[-1]}" if last else ""))
+            result = {"problem": why, "result": ""}
         else:
             result = {"problem": "", "result": out.name}
         self.state = {**self.state, **result, "busy": False}

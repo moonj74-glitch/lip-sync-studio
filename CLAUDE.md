@@ -137,3 +137,4 @@ c. ~~Simple preview UI~~ done in v0.2 as `work\preview.html`. Next step there: d
 - Marks and tries live in `~/Lip Sync Studio Work/<clip name> <key from both files>`. "Keep" copies beside the clip under a new number and never writes over anything.
 - Tests: `python -m unittest singer.tests.test_singer` (drawn faces, a stand-in for the model). NOT tested: Windows, the file chooser window, a person using it.
 - "Places to look first" come from the record (weak face match, widest opening, quick changes). They do not judge the mouth.
+- Same evening, after the PC seat's reply: a note when less than 5 GB of memory is free and plain words when the engine dies silently; engine 0.11.0 shades a bright strip of painted lower teeth (`face.shade_lower_teeth`, `--teeth`, on by default).
