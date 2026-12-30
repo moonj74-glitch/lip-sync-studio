@@ -129,7 +129,8 @@ class Results:
 
 def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shift_ms=0.0, batch=4, lowest=0.6,
          song=None, engine=None, half=None, look=False, fit=False, strength=1.0, jaw_room=JAW_ROOM,
-         detail=1.0, lead_in=0.0, opening=1.0, open_more=0.0, log=print) -> dict:
+         detail=1.0, lead_in=0.0, opening=1.0, open_more=0.0, teeth=1.0,
+         log=print) -> dict:
     began = time.time()
     results = Results(Path(out_dir))
     clip = video.probe(Path(clip_path))
@@ -142,6 +143,8 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
         raise RunnerError(f"--strength must be between 1 and {MOST_STRENGTH}. At 1.5 lips turned white and black holes appeared.")
     if not 0 <= detail <= 1:
         raise RunnerError("--detail must be between 0 and 1.")
+    if not 0 <= teeth <= 1:
+        raise RunnerError("--teeth must be between 0 and 1.")
     if not 0 <= open_more <= MOST_OPEN:
         raise RunnerError(f"--open-more must be between 0 and {MOST_OPEN}.")
     if not 0 <= opening <= 1:
@@ -282,7 +285,7 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
                 finish_waiting()
             if ours:
                 engine.rest()
-            wider_by, opened_by = [None] * clip.frames, [0.0] * clip.frames
+            wider_by, opened_by, shaded = [None] * clip.frames, [0.0] * clip.frames, [0.0] * clip.frames
             if open_more:
                 full = envelope
                 wider_by = face.plan_opening(found, boxes, spots, full, open_more, float(clip.fps))
@@ -299,6 +302,8 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
                     new, opened_by[i] = face.open_mouth(new, *place, asked, end=areas[i][3] * (y2 - y1))
                     leave = face.inside_mouth(new.shape, *place, opened_by[i])
                 new = put_back(new, [face.crop(picture, boxes[i]), *(lent[k] for k, _ in shares[i])], [1.0, *(v for _, v in shares[i])], leave)
+                if teeth and (gap := face.find_opening(new, masks(i))):
+                    new, shaded[i] = face.shade_lower_teeth(new, gap, teeth)
                 writer.add(face.blend(picture, new, boxes[i], masks(i)))
             writer.close()
         except BaseException:
@@ -325,6 +330,7 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
             "opening": opening if wide else "no open picture named", "opening_for_each_picture": [round(float(v), 3) for v in opened] if wide else [],
             "open_more": open_more,
             "opened_wider_by_spots": [round(k, 1) for k in opened_by] if open_more else [],
+            "lower_teeth_shaded": teeth, "lower_teeth_found": [round(v) for v in shaded] if teeth else [],
             "opening_units": "painted lip displacement before mask and opacity, not measured final lip motion",
             "new_mouth_share": masks.share.tolist(),
             "old_mouth_opening": [round(float(v), 3) for v in old_open] if wide else [],
@@ -355,6 +361,7 @@ def main(argv=None) -> int:
     p.add_argument("--opening", type=float, default=1.0, help='0 to 1: how far loud notes may go toward the "open" pictures')
     p.add_argument("--open-more", type=float, default=0.0, help="0 to 0.1: open the painted mouth further on loud notes; 0.06 is a "
                    "good start. It stretches the mouth and nothing else")
+    p.add_argument("--teeth", type=float, default=1.0, help="0 to 1: how much a bright strip of painted lower teeth is put in shade; 0 is off")
     p.add_argument("--strength", type=float, default=1.0, help="an experiment, up to 1.3; not recommended")
     p.add_argument("--shift-ms", type=float, default=0.0, help="plus: the mouth comes earlier; minus: later")
     p.add_argument("--lead-in", type=float, default=0.0, help="the voice file begins this many seconds before the clip")
@@ -367,7 +374,7 @@ def main(argv=None) -> int:
     try:
         make(a.clip, a.voice, a.marks, a.output, a.models, kind=a.area, shift_ms=a.shift_ms, batch=a.batch, fit=a.fit,
              lowest=a.lowest_match, song=a.song, half=False if a.full_precision else None, look=a.look, strength=a.strength,
-             jaw_room=a.jaw_room, detail=a.detail, lead_in=a.lead_in, opening=a.opening, open_more=a.open_more)
+             jaw_room=a.jaw_room, detail=a.detail, lead_in=a.lead_in, opening=a.opening, open_more=a.open_more, teeth=a.teeth)
     except (RunnerError, RuntimeError, OSError) as exc:
         print(f"PROBLEM: {exc}", file=sys.stderr)
         return 2

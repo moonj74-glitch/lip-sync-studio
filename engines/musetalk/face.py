@@ -544,6 +544,46 @@ def plan_opening(found: list, boxes, spots: list[Spot], full: np.ndarray, most: 
     return out
 
 
+def shade_lower_teeth(new: np.ndarray, place, amount: float = 1.0) -> tuple[np.ndarray, float]:
+    """The model often paints the lower teeth as one bright strip on the lip. In a singing mouth they lie in the shade of the
+    lips. This only makes that strip darker: nothing moves, and lips, upper teeth and skin stay as they are. Teeth are told
+    from the lip by color: a lip is much redder. Also gives how much of the strip was found, in spots."""
+    h, w = new.shape[:2]
+    middle, top, height, width = place
+    y1, y2 = max(0, round(top + 0.45 * height)), min(h, math.ceil(top + height + 0.10 * h))
+    x1, x2 = max(0, round(middle - 0.62 * width)), min(w, round(middle + 0.62 * width))
+    if amount <= 0 or y2 - y1 < 4 or x2 - x1 < 4:
+        return new, 0.0
+    part = new[y1:y2, x1:x2]
+    lab = cv2.cvtColor(part.astype(np.float32) / 255, cv2.COLOR_RGB2LAB)
+    light, red = lab[..., 0], cv2.GaussianBlur(lab[..., 1], (0, 0), max(0.6, 0.004 * h))
+    below = np.arange(y1, y2)[:, None] > top + height
+    lip = below & (light > 35)
+    if lip.sum() < 12:
+        return new, 0.0
+    lip_red = float(np.percentile(red[lip], 75))
+    chin = new[y2:min(h, y2 + max(4, round(0.08 * h))), x1:x2]
+    chin_red = float(np.median(cv2.cvtColor(chin.astype(np.float32) / 255, cv2.COLOR_RGB2LAB)[..., 1])) if len(chin) else lip_red
+    sure = np.clip((lip_red - 12) / 3, 0, 1) * np.clip((lip_red - chin_red) / 3, 0, 1)
+    if sure == 0:                                    # a pale or grey lip cannot be told from teeth
+        return new, 0.0
+    pale = np.clip((0.78 * lip_red - red) / (0.18 * lip_red), 0, 1) * np.clip((light - 22) / 15, 0, 1)
+    # Skin at the corners is pale too, but yellower than teeth. And the corners themselves are left alone, softly.
+    pale *= np.clip((26 - cv2.GaussianBlur(lab[..., 2], (0, 0), max(0.6, 0.004 * h))) / 6, 0, 1)
+    pale *= np.clip((0.5 - np.abs(np.arange(x1, x2) - middle) / width) / 0.12, 0, 1)
+    # Only what touches the dark of the mouth from below. A pale chin further down is not a tooth.
+    _, parts = cv2.connectedComponents(((pale > 0.25) | ((light < 22) & ~below)).astype(np.uint8))
+    dark = np.unique(parts[(light < 22) & ~below])
+    teeth = np.where(np.isin(parts, dark[dark > 0]), pale, 0).astype(np.float32)
+    found = float(teeth.sum())
+    soft = cv2.GaussianBlur(teeth, (0, 0), max(0.7, 0.006 * h))
+    ready = min(1.0, max(0.0, (height / h - 0.008) / 0.016))        # comes in with the opening, so it cannot flicker
+    out = new.copy()
+    shade = np.array([0.42, 0.52, 0.56]) * amount * ready * sure        # a warm shade, as inside a mouth, not a grey one
+    out[y1:y2, x1:x2] = np.clip(part * (1 - shade * soft[..., None]) + 0.5, 0, 255).astype(np.uint8)
+    return out, found
+
+
 def inside_mouth(shape, middle: float, top: float, height: float, width: float, amount: float) -> np.ndarray:
     """1 inside the opened mouth and on its rim, soft at the edge. Comes in with the amount, so it never jumps."""
     h, w = shape[:2]

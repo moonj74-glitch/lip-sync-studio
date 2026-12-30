@@ -6,7 +6,7 @@ No face finder and no face-outline file: the face is marked by hand and followed
 import os
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")    # before numpy: its spare threads set 1.5 GB aside for nothing
-VERSION = "0.10.1"
+VERSION = "0.11.1"
 
 
 class RunnerError(ValueError):

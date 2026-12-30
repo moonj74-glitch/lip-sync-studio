@@ -86,7 +86,8 @@ class Studio:
             s.save(d.get("marks"))
         elif name == "run":
             self.job.start(s, self.models, d.get("only"), bool(d.get("look")), d.get("open_more") or 0.0,
-                           1.0 if d.get("detail") is None else d["detail"])
+                           1.0 if d.get("detail") is None else d["detail"],
+                           0.0 if d.get("teeth") is False else 1.0)
         elif name == "keep":
             return {"files": s.keep(d.get("try"))}
         else:

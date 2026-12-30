@@ -116,6 +116,18 @@ class Window(Base):
         self.assertIn("short of memory", said)
         self.assertNotIn("CUDA", said)
 
+    def test_a_silent_death_and_low_memory_are_said_in_plain_words(self):
+        self.ready()
+        with unittest.mock.patch("singer.shot.free_memory", lambda: 2.0):
+            self.do("run", only=[0, 3])
+        self.assertIn("Only 2.0 GB", self.studio.job.state["note"])
+        self.assertEqual(self.finished()["result"], "try 1")
+        self.studio.job.engine = "singer.tests.dies"
+        with unittest.mock.patch("singer.shot.free_memory", lambda: None):
+            self.do("run")
+        self.assertIn("Close some programs", self.finished()["problem"])
+        self.assertEqual(self.studio.job.state["note"], "")
+
     def test_plain_refusals(self):
         self.do("marks", fails="Choose a video", marks=EMPTY)
         self.do("open", fails="No video file here", clip="nowhere.mp4", voice=str(self.files[1]))
