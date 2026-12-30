@@ -120,7 +120,7 @@ c. ~~Simple preview UI~~ done in v0.2 as `work\preview.html`. Next step there: d
 - Smaller ideas noted while building: eye-only blink overlays instead of a full second picture; per-shot mouth tilt/rotation; ~~batch-run every shot folder~~ (v0.2).
 - From v0.2: tune dip thresholds on a real sung vocal; let the cutter also make `character_blink.png` from a tenth "eyes closed" picture; a lyric-aligned planned-cue route (TOOL BOOK v2 notes planned cues closed 18/18 M/B/P frames vs Rhubarb 7/18 on synthetic material) once word timings are available.
 
-## MuseTalk runner, test version (2026-12-29, Claude, Opus 5.6, branch claude/20261229-musetalk-runner, not merged)
+## MuseTalk runner, test version (2026-12-29, Claude, Opus 5.6, merged to main at 0.9.3)
 
 - New folder `engines/musetalk`, for the head-to-head Jason asked for on Dec 29: a new mouth on a finished video clip, using only MuseTalk 1.5, sd-vae-ft-mse and whisper-tiny. Nothing in `lipsync` was changed. See `engines/musetalk/README.md`.
 - Why its own runner: MuseTalk's script is 40 ms off at 24 pictures a second, drifts at 23.976, plays pictures backward when the sound is longer, skips a picture without a face and then misplaces the later ones, compresses the whole picture twice, and needs three parts whose terms are unclear or unchecked.
@@ -128,3 +128,12 @@ c. ~~Simple preview UI~~ done in v0.2 as `work\preview.html`. Next step there: d
 - 0.2.0, same day: GPT's three findings (picture times checked one by one; normal names only after every check; no quiet fitting of the voice, and the song, marks and sheet in the record) and the PC seat's first real run (a mouth area in the marks, moving evenly between marks; no jump of the square at a mark; no lag in a fast nod; `--strength` as an experiment).
 - 0.3.0, same day: fine detail of the original (beard, brush strokes) put back where the new face has the same colors (`keep_detail`); `--lead-in` for a voice that begins before the clip; `--jaw-room`; `--strength` limited to 1.3 after the PC seat's real tests; the big model file is read without being in memory twice.
 - 0.4.0, same day: `"relaxed"` in the marks file names pictures with a closed old mouth; the model gets the most alike one as its example of the lower face, and the beard detail comes from there too (`choose_examples`, `Detail`). Tried and left out: lending detail from many pictures of the shot (hair on the lips), a stronger voice signal (almost no effect). Slowed speech, as a stand-in for held notes, opened the mouth as much as normal speech, so long notes alone are not why openings are small.
+
+## The window for a new mouth (2026-12-29, Claude, Opus 5.6, branch claude/20261229-new-mouth-window)
+
+- Jason, December 29: "completing the lip sync work, finished and built into the Lip Sync Studio."
+- `singer/`: `shot.py` (one shot: files, marks, tries, and the engine run as its own process so Stop works), `__main__.py` (a page served to this computer only, with a key; other websites and other hosts are refused), `page.html` (no outside files). Started by `new_mouth.bat`.
+- The engine is only called through its own command, so all its checks stay in force. A try is the same run with every other picture set to stay as it was; engine 0.10.0 does not send those to the model.
+- Marks and tries live in `~/Lip Sync Studio Work/<clip name> <key from both files>`. "Keep" copies beside the clip under a new number and never writes over anything.
+- Tests: `python -m unittest singer.tests.test_singer` (drawn faces, a stand-in for the model). NOT tested: Windows, the file chooser window, a person using it.
+- "Places to look first" come from the record (weak face match, widest opening, quick changes). They do not judge the mouth.

@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lip Sync Studio</title><link rel="icon" href="data:,">
+<style>
+:root{--bg:#14171a;--card:#1f2428;--ink:#eef1f2;--soft:#a5b0b6;--line:#38424a;--go:#7fd1b9;--dark:#0d2420;--bad:#ff9d86}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.45 "Segoe UI",system-ui,sans-serif}
+main{max-width:1060px;margin:0 auto;padding:22px 20px 60px}h3{font-size:16px;margin:16px 0 6px}h1{font-size:26px;margin:0 0 4px}h2{font-size:20px;margin:0 0 6px}p{margin:0 0 10px}
+.soft{color:var(--soft)}section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;margin:16px 0}
+button,input[type=text],select{font:inherit;min-height:44px;border-radius:8px;border:1px solid var(--line);background:#2a3137;color:var(--ink);padding:0 14px}
+button{cursor:pointer}button.go{background:var(--go);color:var(--dark);border-color:var(--go);font-weight:650}button:disabled{opacity:.45;cursor:default}
+button[aria-pressed=true]{border-color:var(--go);box-shadow:inset 0 0 0 1px var(--go)}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 10px}.row label{min-width:150px}.row input[type=text]{flex:1 1 320px}
+#stage{position:relative;background:#000;border-radius:8px;overflow:hidden;touch-action:none}#stage canvas{display:block;width:100%;cursor:crosshair}
+input[type=range]{width:100%;min-height:36px;accent-color:var(--go)}
+#say{position:sticky;top:0;z-index:3;background:#4a2219;color:#ffd9cf;border-radius:0 0 10px 10px;padding:12px 16px;margin:0 0 10px}
+.ask{font-size:19px;font-weight:600;margin:10px 0}.bar{height:12px;border-radius:6px;background:var(--line);overflow:hidden}.bar i{display:block;height:100%;background:var(--go);width:0}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}.two video{width:100%;border-radius:8px;background:#000}@media(max-width:760px){.two{grid-template-columns:1fr}}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}.chips button{min-height:36px;font-size:15px}
+img.sheet{width:100%;margin-top:10px;border-radius:8px}[hidden]{display:none!important}:focus-visible{outline:3px solid var(--go);outline-offset:2px}
+</style></head><body><main>
+<div id="say" role="alert" hidden></div>
+<h1>Lip Sync Studio</h1><p class="soft">A new mouth for a singer in a finished video. Everything stays on this computer. <span id="ver"></span></p>
+
+<section id="s1"><h2>1. Choose</h2>
+<div class="row"><label for="clip">The finished video</label><input type="text" id="clip" placeholder="Full path"><button data-pick="clip">Choose…</button></div>
+<div class="row"><label for="voice">The voice alone</label><input type="text" id="voice" placeholder="Full path"><button data-pick="voice">Choose…</button></div>
+<div class="row"><label for="song">The full song (optional, only to listen to)</label><input type="text" id="song" placeholder="Full path"><button data-pick="song">Choose…</button></div>
+<div class="row"><label><input type="checkbox" id="fit"> The lengths differ. Use them anyway.</label></div>
+<button class="go" id="open">Open</button> <span id="found" class="soft"></span></section>
+
+<div id="rest" hidden>
+<section id="s2"><h2>2. Mark the face</h2>
+<p class="ask" id="ask" aria-live="polite"></p>
+<div id="stage"><canvas id="cv"></canvas></div>
+<div class="row" style="margin-top:8px"><button id="back1" aria-label="One picture back">◀</button><span id="num" style="min-width:150px;text-align:center"></span><button id="on1" aria-label="One picture on">▶</button></div>
+<input type="range" id="at" min="0" value="0" aria-label="Picture">
+<div class="row"><button id="again">Mark this picture again</button><button id="cut" aria-pressed="false">A new shot begins here</button><button id="unmark">Remove this mark</button></div>
+<h3>What is special about this picture?</h3>
+<div class="row"><button id="rel" aria-pressed="false">The mouth is relaxed</button><button id="opn" aria-pressed="false">The mouth is well open, singing "ah"</button></div>
+<p class="soft">Name one or two relaxed pictures and one open one. The new mouth takes its look from them. Nothing may stand in front of the mouth there.</p>
+<h3>Draw a box on the picture</h3>
+<div class="row"><button data-box="protect">In front of the face, such as a microphone</button><button data-box="mouth">Only this part may change</button><button data-box="jaw">A larger part while the mouth is open</button></div>
+<h3>Leave the old mouth</h3>
+<div class="row"><button id="keepA">From this picture</button><button id="keepB" disabled>To this picture</button></div>
+<div class="chips" id="chips"></div>
+<button id="look">Show me how it follows the face</button><div id="lookout"></div></section>
+
+<section id="s3"><h2>3. Try and make</h2>
+<div class="row"><label for="more">Open the mouth more on loud notes</label><select id="more"><option value="0">No</option><option value="0.03">A little</option><option value="0.06" selected>Some</option><option value="0.08">A lot</option></select></div>
+<p class="soft">This stretches the painted mouth and nothing else. A closed mouth stays closed.</p>
+<div class="row"><button class="go" id="try">Try two seconds from this picture</button><button class="go" id="all">Make the whole shot</button><button id="stop" hidden>Stop</button></div>
+<div id="prog" hidden><p id="ptext" aria-live="polite"></p><div class="bar"><i id="pbar"></i></div></div></section>
+
+<section id="s4" hidden><h2>4. Check and decide</h2>
+<div class="row"><label for="which">Which one</label><select id="which"></select></div>
+<div class="two"><div><p>Before</p><video id="v0" playsinline preload="auto" muted></video></div><div><p>New</p><video id="v1" playsinline preload="auto"></video></div></div>
+<div class="row" style="margin-top:10px"><button class="go" id="play">Play both</button><button id="slow" aria-pressed="false">Half speed</button><button id="b1">One picture back</button><button id="f1">One picture on</button></div>
+<p>Look here first:</p><div class="chips" id="places"></div>
+<p class="soft">The program can point at places. It cannot tell whether the mouth looks right. You decide.</p>
+<button id="sheet">Show every mouth</button><div id="sheetout"></div>
+<p style="margin-top:14px"><button class="go" id="keep">Keep this one beside the video</button> <span id="kept" class="soft"></span></p></section>
+</div></main>
+<script>
+const KEY='{{KEY}}',$=i=>document.getElementById(i),cv=$('cv'),cx=cv.getContext('2d');
+let S=null,M=null,job=null,n=0,step=0,draft={},box=null,drag=null,from=null,img=new Image(),want=-1,saving=Promise.resolve(),watch='',timer=0;
+const ASK=['Click the left edge of the face, at the cheek.','Click the right edge of the face, at the cheek.','Click the ridge of the nose, a little below the eyes.','Click the lowest point of the chin.'];
+const F=['left','right','nose','chin'];
+function say(t){$('say').textContent=t||'';$('say').hidden=!t;if(t)$('say').scrollIntoView({block:'nearest'})}
+async function call(what,d={}){const r=await fetch('/do/'+what,{method:'POST',headers:{'X-Key':KEY,'Content-Type':'application/json'},body:JSON.stringify({shot:S&&S.folder,...d})});const j=await r.json();if(!r.ok)throw Error(j.problem);return j}
+const guard=f=>async e=>{say('');try{await f(e)}catch(x){say(x.message==='Failed to fetch'?'The studio is not running any more. Start it again.':x.message)}};
+const url=p=>'/'+p.split('/').map(encodeURIComponent).join('/')+'?k='+encodeURIComponent(KEY);
+const mark=()=>M.faces.find(m=>m.frame===n);
+function take(a){$('ver').textContent='Window '+a.studio+', engine '+a.engine+'.';job=a.job;if(a.shot){const fresh=!S||S.folder!==a.shot.folder;S=a.shot;if(fresh){M=S.marks;$('rest').hidden=false;$('at').max=S.pictures-1;$('found').textContent=`${S.clip}: ${S.pictures} pictures, ${(S.pictures/S.rate).toFixed(2)} seconds. The sound fits.`;watch='';$('v0').src=url('original');go(0)}tries()}progress()}
+function save(){const m=JSON.parse(JSON.stringify(M));saving=saving.then(()=>call('marks',{marks:m})).catch(x=>say('Not saved: '+x.message));return saving}
+function go(i){n=Math.max(0,Math.min(S.pictures-1,i));step=mark()?4:0;draft={};box=null;$('at').value=n;$('num').textContent=`Picture ${n} of ${S.pictures-1}`;want=n;const im=new Image(),k=n;im.onload=()=>{if(k===want){img=im;draw()}};im.src=url('picture/'+n);say4()}
+function say4(){$('ask').textContent=box?'Drag a box on the picture.':n===0&&step<4?'Start here. '+ASK[step]:step<4&&step>0?ASK[step]:step===4?'This picture is marked. The lines can be dragged.':'The face is followed from the last mark. Mark it here only if the head turns or the lines were off.';
+for(const [b,l] of [['rel','relaxed'],['opn','open']])$(b).setAttribute('aria-pressed',M[l].includes(n));const m=mark();$('cut').disabled=!m||n===0;$('cut').setAttribute('aria-pressed',!!(m&&m.cut));$('unmark').disabled=!m||n===0;$('again').textContent=m?'Mark this picture again':'Mark this picture';
+document.querySelectorAll('[data-box]').forEach(b=>{b.setAttribute('aria-pressed',box===b.dataset.box);b.disabled=b.dataset.box!=='protect'&&!m||b.dataset.box==='jaw'&&!(m&&m.mouth)});$('keepB').disabled=from===null;chips()}
+function chips(){const c=$('chips');c.textContent='';const add=(t,to,del)=>{const b=document.createElement('button');b.textContent=t;b.onclick=()=>go(to);c.append(b);if(del){const x=document.createElement('button');x.textContent='Remove';x.setAttribute('aria-label','Remove: '+t);x.onclick=()=>{del();save();say4();draw()};c.append(x)}};
+M.faces.forEach(m=>add('Mark on '+m.frame,m.frame));M.relaxed.forEach(i=>add('Relaxed '+i,i));M.open.forEach(i=>add('Open '+i,i));M.keep.forEach((k,j)=>add(`Old mouth stays ${k[0]} to ${k[1]}`,k[0],()=>M.keep.splice(j,1)));M.protect.forEach((k,j)=>add('Left alone: box '+(j+1),n,()=>M.protect.splice(j,1)))}
+function draw(){if(!img.width)return;cv.width=img.width;cv.height=img.height;const z=img.width/S.width;cx.drawImage(img,0,0);const m={...(mark()||{}),...draft};cx.lineWidth=2;
+const line=(a,b,c,d,s)=>{cx.strokeStyle=s;cx.beginPath();cx.moveTo(a*z,b*z);cx.lineTo(c*z,d*z);cx.stroke()};
+if(m.left!=null)line(m.left,0,m.left,S.height,'#7fd1b9');if(m.right!=null)line(m.right,0,m.right,S.height,'#7fd1b9');if(m.nose!=null)line(0,m.nose,S.width,m.nose,'#ffd76a');if(m.chin!=null)line(0,m.chin,S.width,m.chin,'#ff9d86');
+const rect=(r,s)=>{cx.strokeStyle=s;cx.strokeRect(r[0]*z,r[1]*z,(r[2]-r[0])*z,(r[3]-r[1])*z)};if(m.mouth)rect(m.mouth,'#fff');if(m.jaw)rect(m.jaw,'#b8c4ff');M.protect.forEach(r=>{if(r.length===4)rect(r,'#ff5e8a')});if(drag&&drag.r)rect(drag.r,'#fff')}
+const spot=e=>{const r=cv.getBoundingClientRect();return[Math.max(0,Math.min(S.width,(e.clientX-r.left)/r.width*S.width)),Math.max(0,Math.min(S.height,(e.clientY-r.top)/r.height*S.height))].map(v=>Math.round(v*10)/10)};
+cv.addEventListener('pointerdown',e=>{if(!S||job.busy)return;const[x,y]=spot(e);cv.setPointerCapture(e.pointerId);if(box){drag={box,x,y};return}const m=mark();if(m&&step===4){const near=F.map(f=>[Math.abs((f==='nose'||f==='chin'?y:x)-m[f]),f]).sort((a,b)=>a[0]-b[0])[0];if(near[0]<S.width/40)drag={line:near[1]};return}
+if(step<4){draft[F[step]]=step<2?x:y;step++;if(step===4){if(draft.left>draft.right)[draft.left,draft.right]=[draft.right,draft.left];if(draft.nose>draft.chin)[draft.nose,draft.chin]=[draft.chin,draft.nose];const old=mark();M.faces=M.faces.filter(m=>m.frame!==n);M.faces.push({frame:n,...draft,...(old&&old.cut?{cut:true}:{})});M.faces.sort((a,b)=>a.frame-b.frame);draft={};save()}draw();say4()}});
+cv.addEventListener('pointermove',e=>{if(!drag)return;const[x,y]=spot(e);if(drag.line){mark()[drag.line]=drag.line==='nose'||drag.line==='chin'?y:x}else drag.r=[Math.min(drag.x,x),Math.min(drag.y,y),Math.max(drag.x,x),Math.max(drag.y,y)];draw()});
+function drop(ok){if(!drag)return;const d=drag;drag=null;if(d.line){const m=mark();if(m.left>m.right)[m.left,m.right]=[m.right,m.left];if(m.nose>m.chin)[m.nose,m.chin]=[m.chin,m.nose];save()}else if(ok&&d.r&&d.r[2]-d.r[0]>3&&d.r[3]-d.r[1]>3){if(d.box==='protect')M.protect.push(d.r);else mark()[d.box]=d.r;box=null;save()}draw();say4()}
+cv.addEventListener('pointerup',()=>drop(true));cv.addEventListener('pointercancel',()=>drop(false));
+document.querySelectorAll('[data-pick]').forEach(b=>b.onclick=guard(async()=>{const r=await call('pick',{kind:b.dataset.pick});if(r.path)$(b.dataset.pick).value=r.path}));
+$('open').onclick=guard(async()=>{$('open').disabled=true;$('found').textContent='Opening…';try{const a=await call('open',{clip:$('clip').value,voice:$('voice').value,song:$('song').value,fit:$('fit').checked});S=null;take(a)}catch(x){$('found').textContent='';throw x}finally{$('open').disabled=false}});
+$('at').oninput=()=>go(+$('at').value);$('back1').onclick=()=>go(n-1);$('on1').onclick=()=>go(n+1);
+$('again').onclick=()=>{step=0;draft={};box=null;$('ask').textContent=ASK[0];draw()};
+$('unmark').onclick=()=>{M.faces=M.faces.filter(m=>m.frame!==n);save();go(n)};$('cut').onclick=()=>{const m=mark();if(m.cut)delete m.cut;else m.cut=true;save();say4()};
+const flip=(l,o)=>()=>{const i=M[l].indexOf(n);if(i>=0)M[l].splice(i,1);else{M[l].push(n);M[l].sort((a,b)=>a-b);M[o]=M[o].filter(v=>v!==n)}save();say4()};$('rel').onclick=flip('relaxed','open');$('opn').onclick=flip('open','relaxed');
+document.querySelectorAll('[data-box]').forEach(b=>b.onclick=()=>{box=box===b.dataset.box?null:b.dataset.box;say4()});
+$('keepA').onclick=()=>{from=n;$('keepA').textContent='From picture '+n;say4()};$('keepB').onclick=()=>{let a=Math.min(from,n),b=Math.max(from,n);from=null;$('keepA').textContent='From this picture';M.keep=M.keep.filter(k=>{if(k[1]<a-1||k[0]>b+1)return true;a=Math.min(a,k[0]);b=Math.max(b,k[1]);return false});M.keep.push([a,b]);M.keep.sort((x,y)=>x[0]-y[0]);save();say4()};
+async function run(d){await saving;take(await call('run',d));poll()}
+$('look').onclick=guard(()=>run({look:true}));$('all').onclick=guard(()=>run({open_more:+$('more').value}));
+$('try').onclick=guard(()=>{const long=Math.round(2*S.rate),a=Math.min(n,Math.max(0,S.pictures-long));return run({open_more:+$('more').value,only:[a,Math.min(S.pictures-1,a+long-1)]})});
+$('stop').onclick=guard(async()=>take(await call('stop')));
+function progress(){const b=job.busy;$('prog').hidden=!b;$('stop').hidden=!b;for(const i of['try','all','look','open'])$(i).disabled=b;if(b){const s=Math.round(Date.now()/1000-job.since);$('ptext').textContent=job.what==='look'?'Following the face…':job.done?`Picture ${job.done} of ${job.of}. ${s} seconds so far.`:`Getting ready. ${s} seconds so far.`;$('pbar').style.width=(job.of?100*job.done/job.of:0)+'%'}}
+function poll(){clearTimeout(timer);timer=setTimeout(async()=>{try{const a=await call('state');take(a);if(a.job.busy)return poll();if(a.job.problem)return say(a.job.problem);if(a.job.what==='look'){const i=new Image();i.className='sheet';i.alt='The marked face on nine pictures. Green is the part that may change.';i.src=url('look/'+a.job.result);$('lookout').replaceChildren(i)}else{$('which').value=a.job.result;show();$('s4').scrollIntoView()}}catch(x){say('The studio is not answering. '+x.message)}},700)}
+function tries(){const t=S.tries,w=$('which');$('s4').hidden=!t.length;if(w.options.length!==t.length||w.dataset.f!==S.folder){const v=w.value;w.dataset.f=S.folder;w.replaceChildren(...t.map(r=>{const o=document.createElement('option');o.value=r.name;const part=r.new.length<S.pictures&&r.new.length;o.textContent=`${r.name}: ${part?`pictures ${r.new[0]} to ${r.new[r.new.length-1]}`:'the whole shot'}, opened ${r.open_more?'more':'as painted'}`;return o}));w.value=t.some(r=>r.name===v)?v:t.length?t[t.length-1].name:'';if(t.length)show()}}
+function show(){const t=S.tries.find(r=>r.name===$('which').value);if(!t||watch===S.folder+t.name)return;watch=S.folder+t.name;$('v1').src=url('watch/'+t.name);$('sheetout').textContent='';$('kept').textContent='';const at=t.new[0]||0;$('v1').onloadedmetadata=()=>both(at);$('places').replaceChildren(...(t.look.length?t.look:[{picture:at,why:'Nothing stood out. Watch all of it'}]).map(p=>{const b=document.createElement('button');b.textContent=`Picture ${p.picture}: ${p.why}`;b.onclick=()=>both(p.picture);return b}))}
+const both=i=>{$('v0').pause();$('v1').pause();$('play').textContent='Play both';for(const v of[$('v0'),$('v1')])v.currentTime=(i+.5)/S.rate};const now=()=>Math.floor($('v1').currentTime*S.rate+1e-3);
+$('which').onchange=show;$('play').onclick=guard(async()=>{const a=$('v0'),b=$('v1');if(!b.paused){both(now());return}if(b.ended)both(0);a.currentTime=b.currentTime;await Promise.all([a.play(),b.play()]);$('play').textContent='Pause'});$('v1').onended=()=>$('play').textContent='Play both';
+$('v1').ontimeupdate=()=>{const a=$('v0'),b=$('v1');if(!b.paused&&Math.abs(a.currentTime-b.currentTime)>.06)a.currentTime=b.currentTime};
+$('slow').onclick=()=>{const s=$('v1').playbackRate===1;$('v0').playbackRate=$('v1').playbackRate=s?.5:1;$('slow').setAttribute('aria-pressed',s)};$('b1').onclick=()=>both(Math.max(0,now()-1));$('f1').onclick=()=>both(Math.min(S.pictures-1,now()+1));
+$('sheet').onclick=()=>{const i=new Image();i.className='sheet';i.alt='Every picture: the old mouth above the new one.';i.src=url('mouths/'+$('which').value);$('sheetout').replaceChildren(i)};
+$('keep').onclick=guard(async()=>{$('keep').disabled=true;try{const r=await call('keep',{try:$('which').value});$('kept').textContent='Kept. '+r.files[0]}finally{$('keep').disabled=false}});
+guard(async()=>{const a=await call('state');take(a);if(a.job.busy)poll()})();
+</script></body></html>

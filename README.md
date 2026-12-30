@@ -4,7 +4,23 @@ Lip Sync Studio makes singing shots for illustrated music videos, for free, on y
 
 You give it a picture of a character, nine drawn mouth shapes and the song. It listens to the vocal, works out which mouth shape goes with each moment, and writes an MP4 where the mouth moves in time with the singing. It's the classic cartoon way of doing lip sync. Nothing is uploaded and nothing costs money.
 
-Version 0.2. The cartoon route only for now.
+Version 0.3. Two routes:
+
+- **Cartoon mouths** (`run_shot.bat`): a still picture and nine drawn mouths. Everything below is about this one.
+- **A new mouth on a finished video** (`new_mouth.bat`): for a video in which the singer already moves. See the next part.
+
+## A new mouth on a finished video
+
+Double-click **new_mouth.bat**. A page opens in your browser. It stays on this computer; nothing is uploaded.
+
+1. **Choose** the finished video and the voice alone. They must be the same piece of the song.
+2. **Mark the face**: four clicks on the first picture. Then name one or two pictures with a relaxed mouth and one with a well open mouth. Draw a box around a microphone, so it is left alone. "Show me how it follows the face" checks it before anything is made.
+3. **Try two seconds** first, then **make the whole shot**. You can stop at any time.
+4. **Compare** before and new side by side, at half speed or picture by picture. "Show every mouth" puts them all on one sheet. **Keep this one** copies it beside the video under a new name. Your own files are never changed.
+
+It needs a graphics card and its own setup: see `engines/musetalk/README.md`. Marks and tries are kept in the folder "Lip Sync Studio Work" in your user folder, so you can close it and go on later.
+
+What it cannot do: tell whether a mouth looks right. It is best on a face seen from the front. The model paints small openings, so long loud notes are its weak point.
 
 **New in 0.2**
 - **Singing fixes.** Rhubarb was made for speech. On songs it often shuts the mouth during held notes, misses most lip closures on M, B and P, and flickers. Lip Sync Studio now keeps the mouth open while the voice is sounding, finds the dips in the voice where the lips probably close, and removes one-frame flicker. See "Singing settings" below.

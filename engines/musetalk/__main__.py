@@ -261,7 +261,7 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
             if len(made) != len(waiting):
                 raise RunnerError(f"The model gave {len(made)} mouths for {len(waiting)} pictures.")
             for (i, _), mouth, seen in zip(waiting, made, given):
-                if masks.share[i] and np.abs(mouth.astype(int) - seen).max() <= 1:
+                if np.abs(mouth.astype(int) - seen).max() <= 1:
                     raise RunnerError(f"The model gave picture {i} back as it was. It made no mouth.")
                 painted[i] = mouth
                 if open_more:
@@ -272,11 +272,11 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
         writer = None
         try:
             for i, picture in enumerate(video.read_frames(clip)):
-                waiting.append((i, picture))
+                if masks.share[i]:                       # a picture that stays as it was needs no new mouth
+                    waiting.append((i, picture))
                 if len(waiting) == batch:
                     finish_waiting()
-                    if (i + 1) % (batch * 10) == 0:
-                        log(f"  {i + 1} of {clip.frames}")
+                    log(f"  {i + 1} of {clip.frames}")
             if waiting:
                 finish_waiting()
             wider_by, opened_by = [None] * clip.frames, [0.0] * clip.frames
@@ -285,6 +285,9 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
                 wider_by = face.plan_opening(found, boxes, spots, full, open_more, float(clip.fps))
             writer = video.Writer(folder / MASTER, clip)
             for i, picture in enumerate(video.read_frames(clip)):
+                if not masks.share[i]:
+                    writer.add(picture)
+                    continue
                 x1, y1, x2, y2 = boxes[i]
                 new = from_side(np.array(painted[i]), x2 - x1, y2 - y1)
                 leave = None
@@ -324,7 +327,7 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
             "old_mouth_opening": [round(float(v), 3) for v in old_open] if wide else [],
             "old_mouth_kept": [list(k) for k in keep], "old_mouth_may_fit": [list(k) for k in fits],
             "jaw_area_share": [round(float(v), 3) for v in wider] if any(m.jaw for m in marks) else [],
-            "batch": batch, "weakest_face_match": weakest, "boxes": [list(b) for b in boxes], "areas": [list(a) for a in areas],
+            "batch": batch, "weakest_face_match": weakest, "face_match": [round(float(s.score), 3) for s in spots], "boxes": [list(b) for b in boxes], "areas": [list(a) for a in areas],
             "check": checked, "seconds_taken": round(time.time() - began, 1), "graphics_memory_bytes": engine.memory(),
             "files": {n: video.digest(folder / n) for n in (MASTER, WATCH, SHEET)},
             "not_checked": "Whether the mouth looks right. A person has to watch it.",

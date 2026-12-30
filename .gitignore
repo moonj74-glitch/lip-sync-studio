@@ -1,6 +1,9 @@
 # local installs and helper programs (downloaded on each PC, never committed)
 .venv/
+.venv-musetalk/
 venv/
+# the big model files of the new-mouth route
+/models/
 tools/*
 !tools/PUT-HELPERS-HERE.txt
 __pycache__/
