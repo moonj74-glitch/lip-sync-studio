@@ -12,7 +12,7 @@ import numpy as np
 
 from lipsync import tools
 
-from . import RunnerError
+from . import RunnerError, sound as audio
 
 MATRIX = {"bt709": "bt709", "smpte170m": "bt601", "bt470bg": "bt601"}
 
@@ -29,6 +29,7 @@ class Clip:
     full_range: bool
     first_time: float = 0.0     # when the first picture is shown, in seconds
     worst_time: float = 0.0     # how far any picture is from its even place, in seconds
+    aspect: Fraction = Fraction(1)
 
 
 def digest(path: Path) -> str:
@@ -42,13 +43,17 @@ def digest(path: Path) -> str:
 def probe(path: Path) -> Clip:
     if not Path(path).is_file():
         raise RunnerError(f"No video file here: {path}")
-    done = tools.run([tools.ffprobe(), "-v", "error", "-select_streams", "v:0", "-count_frames", "-show_streams",
+    done = tools.run([tools.ffprobe(), "-v", "error", "-select_streams", "v", "-count_frames", "-show_streams",
                      "-show_entries", "frame=pts,best_effort_timestamp", "-of", "json", str(path)], "Looking at the clip").stdout
     found = json.loads(done)
     streams = found.get("streams") or []
     if not streams:
         raise RunnerError(f"There is no picture in {path}")
+    if len(streams) != 1:
+        raise RunnerError(f"{Path(path).name} has several video tracks. Export just the singer's track first.")
     s = streams[0]
+    aspect = s.get("sample_aspect_ratio", "1:1")
+    aspect = Fraction(aspect.replace(":", "/")) if aspect not in ("N/A", "0:1") else Fraction(1)
     rate, average = Fraction(s["r_frame_rate"]), Fraction(s["avg_frame_rate"])
     if rate <= 0 or abs(float(rate - average)) > 0.01:
         raise RunnerError(f"The pictures in {Path(path).name} are not evenly spaced ({rate} and {average} a second). "
@@ -62,7 +67,7 @@ def probe(path: Path) -> Clip:
     # A file that does not say is read the way players read it: HD as bt709, smaller as bt601.
     matrix = MATRIX.get(space) or ("bt709" if int(s["height"]) >= 720 else "bt601")
     return Clip(Path(path), int(s["width"]), int(s["height"]), rate, int(s["nb_read_frames"]), matrix,
-                space in MATRIX, s.get("color_range") == "pc", first, worst)
+                space in MATRIX, s.get("color_range") == "pc", first, worst, aspect)
 
 
 def even_times(rows: list, tick: Fraction, fps: Fraction, name: str) -> tuple[float, float]:
@@ -139,7 +144,7 @@ class Writer:
         self.proc = subprocess.Popen(
             [tools.ffmpeg(), "-n", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s",
              f"{clip.width}x{clip.height}", "-r", str(clip.fps), "-i", "pipe:0", "-c:v", "ffv1", "-level", "3",
-             "-pix_fmt", "gbrp", "-fflags", "+bitexact", str(self.path)], stdin=subprocess.PIPE)
+             "-vf", f"setsar={clip.aspect}:max=65535", "-pix_fmt", "gbrp", "-fflags", "+bitexact", str(self.path)], stdin=subprocess.PIPE)
 
     def add(self, picture: np.ndarray) -> None:
         self.proc.stdin.write(np.ascontiguousarray(picture, np.uint8).tobytes())
@@ -178,5 +183,7 @@ def viewing_copy(master: Path, clip: Clip, sound: Path | None, output: Path) -> 
             "-movflags", "+faststart", str(output)]
     tools.run(cmd, "Making the viewing copy")
     made = probe(output)
+    if sound:
+        audio.check_song(output, clip.frames / clip.fps, clip.fps, False)
     if (made.frames, made.fps) != (clip.frames, clip.fps):
         raise RunnerError(f"The viewing copy has {made.frames} pictures at {made.fps}, not {clip.frames} at {clip.fps}.")

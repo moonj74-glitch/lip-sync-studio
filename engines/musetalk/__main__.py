@@ -5,9 +5,12 @@ Add --look to only draw the marked face on a sheet of pictures. That needs no mo
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import sys
 import time
+import uuid
 from fractions import Fraction
 from pathlib import Path
 
@@ -112,12 +115,18 @@ class Results:
 
     def __enter__(self) -> Path:
         self.made.mkdir(parents=True)
+        self.owner = os.environ.get("LSS_JOB_ID")
+        if self.owner:
+            self.owner = uuid.UUID(self.owner).hex
+            (self.made / self.owner).touch(exist_ok=False)
         return self.made
 
     def __exit__(self, kind, problem, _):
         if kind is None:
             if self.folder.exists():
                 raise RunnerError(f"{self.folder} appeared while this was running. The finished files are in {self.made}.")
+            if self.owner:
+                (self.made / self.owner).unlink()
             self.made.rename(self.folder)
             return
         try:
@@ -136,6 +145,9 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
     clip = video.probe(Path(clip_path))
     if not 0 <= jaw_room <= 0.3:
         raise RunnerError("--jaw-room must be between 0 and 0.3.")
+    if not Path(marks_path).is_file():
+        raise RunnerError(f"No face marks here: {marks_path}")
+    marks_bytes = Path(marks_path).read_bytes()
     marks = face.read_marks(Path(marks_path), clip.width, clip.height, clip.frames, jaw_room)
     if not -500 <= shift_ms <= 500:
         raise RunnerError("--shift-ms must be between -500 and 500.")
@@ -158,6 +170,8 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
     if any(m.jaw for m in marks) and not wide:
         raise RunnerError('A "jaw" area needs "relaxed" and "open" pictures. They show when a mouth is open.')
     free = face.read_protect(Path(marks_path), clip.width, clip.height)
+    if Path(marks_path).read_bytes() != marks_bytes:
+        raise RunnerError("The marks changed while being read. Please start again.")
     if not (isinstance(lowest, (int, float)) and 0 < lowest <= 1):
         raise RunnerError("--lowest-match must be above 0 and at most 1.")
     if batch < 1:
@@ -170,8 +184,7 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
     if song is not None:
         if not Path(song).is_file():
             raise RunnerError(f"No song file here: {song}")
-        song_seconds, song_begins = sound.length(Path(song))
-        sound.same_length(Path(song).name, song_seconds, seconds, clip.fps, fit)
+        song_seconds, song_begins = sound.check_song(Path(song), seconds, clip.fps, fit)
         song_record = {"name": Path(song).name, "sha256": video.digest(Path(song)), "seconds": round(song_seconds, 6),
                        "starts_in_file_at": song_begins, "used_for": "the copy to watch only"}
     used = {}
@@ -324,8 +337,8 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
                      "colors_stated_in_file": clip.tagged, "first_picture_at": clip.first_time,
                      "most_uneven_picture_ms": round(clip.worst_time * 1000, 3)},
             "voice": {"name": Path(voice_path).name, "sha256": video.digest(Path(voice_path)), **heard_from},
-            "song": song_record, "marks": json.loads(Path(marks_path).read_text(encoding="utf-8-sig")),
-            "marks_sha256": video.digest(Path(marks_path)), "mouth_area": kind, "shift_ms": shift_ms, "strength": strength,
+            "song": song_record, "marks": json.loads(marks_bytes),
+            "marks_sha256": hashlib.sha256(marks_bytes).hexdigest(), "mouth_area": kind, "shift_ms": shift_ms, "strength": strength,
             "jaw_room": jaw_room, "detail": detail, "example_for_each_picture": [[[k, round(v, 3)] for k, v in some] for some in shares] if relaxed else "none named",
             "opening": opening if wide else "no open picture named", "opening_for_each_picture": [round(float(v), 3) for v in opened] if wide else [],
             "open_more": open_more,

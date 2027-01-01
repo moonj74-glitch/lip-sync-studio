@@ -5,9 +5,11 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -31,6 +33,14 @@ def write(path: Path, data) -> None:
     os.replace(new, path)
 
 
+def complete(folder: Path, look=False) -> bool:
+    needed = (FACES,) if look else (MASTER, WATCH, FACES, RECORD)
+    try:
+        return all((folder / n).is_file() and (folder / n).stat().st_size for n in needed)
+    except OSError:
+        return False
+
+
 class Shot:
     def __init__(self, work: Path, clip: str, voice: str, song: str = "", fit: bool = False):
         for what, p in (("video", clip), ("voice", voice), *((("song", song),) if song else ())):
@@ -40,7 +50,7 @@ class Shot:
         seconds = self.clip.frames / self.clip.fps
         sound.read_voice(self.voice, seconds, self.clip.fps, self.fit)               # says plainly if it does not fit
         if self.song:
-            sound.same_length(self.song.name, sound.length(self.song)[0], seconds, self.clip.fps, self.fit)
+            sound.check_song(self.song, seconds, self.clip.fps, self.fit)
         key = hashlib.sha256((video.digest(Path(clip)) + video.digest(self.voice)).encode()).hexdigest()[:8]
         name = re.sub(r"[^\w .-]+", " ", Path(clip).stem).strip(" .")[:60] or "shot"
         self.folder = Path(work) / f"{name} {key}"
@@ -107,18 +117,19 @@ class Shot:
 
     def original(self) -> Path:
         """The clip with its sound, for watching beside a try."""
-        out = self.folder / "original - to watch.mp4"
+        audio = self.song or self.voice
+        out = self.folder / f"original - {video.digest(audio)[:16]}.mp4"
         if not out.is_file():
-            part = self.folder / "original (unfinished).mp4"
-            part.unlink(missing_ok=True)
-            video.viewing_copy(self.clip.path, self.clip, self.song or self.voice, part)
-            os.replace(part, out)
+            with tempfile.TemporaryDirectory(dir=self.folder) as scratch:
+                part = Path(scratch) / "original.mp4"
+                video.viewing_copy(self.clip.path, self.clip, audio, part)
+                os.replace(part, out)
         return out
 
     def tries(self) -> list[dict]:
         out = []
         for f in sorted(self.folder.glob("try *"), key=lambda p: p.stat().st_mtime):
-            if f.is_dir() and re.fullmatch(r"try \d+", f.name) and (f / RECORD).is_file():
+            if re.fullmatch(r"try \d+", f.name) and complete(f):
                 try:
                     r = json.loads((f / RECORD).read_text(encoding="utf-8"))
                     out.append({"name": f.name, "seconds": r["seconds_taken"], "open_more": r["open_more"], "detail": r["detail"], "teeth": r.get("lower_teeth_shaded", 0),
@@ -132,7 +143,7 @@ class Shot:
         return self.folder / f"try {n}"
 
     def a_try(self, name: str) -> Path:
-        if not re.fullmatch(r"try \d+", str(name)) or not (self.folder / name / RECORD).is_file():
+        if not re.fullmatch(r"try \d+", str(name)) or not complete(self.folder / name):
             raise RunnerError("There is no finished try with that name.")
         return self.folder / name
 
@@ -166,6 +177,7 @@ class Shot:
     def keep(self, name: str) -> list[str]:
         """Copies a try beside the clip under a new name. Never writes over anything."""
         folder, clip = self.a_try(name), self.clip.path
+        hashes = json.loads((folder / RECORD).read_text(encoding="utf-8"))["files"]
         for n in range(1, 1000):
             made = [clip.with_name(f"{clip.stem} - new mouth {n}{e}") for e in (".mkv", ".mp4", " - record.json")]
             if not any(p.exists() for p in made):
@@ -178,7 +190,8 @@ class Shot:
                 with open(folder / src, "rb") as a, open(dst, "xb") as b:
                     done.append(dst)
                     shutil.copyfileobj(a, b)
-                if video.digest(dst) != video.digest(folder / src):
+                expected = video.digest(folder / src) if src == RECORD else hashes.get(src)
+                if video.digest(dst) != expected:
                     raise RunnerError(f"{dst.name} did not arrive whole.")
         except (OSError, RunnerError):
             for p in done:
@@ -228,6 +241,7 @@ class Job:
 
     def __init__(self):
         self.lock, self.proc = threading.Lock(), None
+        self.owner = None
         self.state = {"busy": False, "note": "", "what": "", "done": 0, "of": 0, "problem": "", "result": "", "since": 0.0}
         self.stopped = False
 
@@ -255,7 +269,8 @@ class Job:
             self.state = {"note": f"Only {self.free:.1f} GB of memory is free and about {NEEDS} is needed. If it stops, close some "
                                   "programs and try again." if low else "", "busy": True, "what": "look" if look else "run", "done": 0, "of": shot.clip.frames, "problem": "",
                           "result": "", "since": time.time()}
-            env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+            self.owner = secrets.token_hex(16)
+            env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "LSS_JOB_ID": self.owner}
             try:
                 self.proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                              encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -276,8 +291,12 @@ class Job:
         self.proc.stdout.close()
         code = self.proc.wait()
         half = out.with_name(out.name + " (unfinished)")
-        if self.stopped or code or not out.is_dir():
+        if not code and not self.stopped and not complete(out, self.state["what"] == "look"):
+            code, problem = 1, "The engine left an incomplete result. Do not use it."
+        if (self.stopped or code) and self.owner:
             for _ in range(20):                                   # Windows holds a file a moment after its program ends
+                if not (half / self.owner).is_file():
+                    break
                 shutil.rmtree(half, ignore_errors=True)           # only this run's own half-made folder
                 if not half.exists():
                     break

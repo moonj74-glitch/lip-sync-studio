@@ -65,10 +65,10 @@ def fullness(voice: np.ndarray, frames: int, fps: Fraction, shift_ms: float = 0.
     x = np.convolve(np.pad(x, 16), near / near.sum(), "valid")
     at = np.array([step_for(f, fps, shift_ms, lead_in) + 1 for f in range(frames)]) / STEPS
     result = np.interp(at, np.arange(count) * hop / RATE, x, left=0, right=0)
-    # Smoothing must not invent singing during a fully silent display interval.
+    # Smoothing and normalization must not turn a few PCM counts of hiss into singing.
     edges = np.rint((np.arange(frames + 1) / float(fps) + lead_in + shift_ms / 1000) * RATE)
     edges = np.clip(edges, 0, len(voice)).astype(int)
-    still = np.array([not np.any(voice[a:b]) for a, b in zip(edges, edges[1:])])
+    still = np.array([np.abs(voice[a:b]).max(initial=0) < 1e-3 for a, b in zip(edges, edges[1:])])
     beside = np.convolve(np.pad(still, 1), (1, 1, 1), "valid") > 0
     return np.where(still, 0.0, np.where(beside, np.minimum(result, 0.65), result))      # a mouth takes a picture to shut
 
@@ -77,7 +77,7 @@ def length(path: Path) -> tuple[float, float]:
     """How long the sound is and at what time it starts inside its own file, in seconds."""
     import json
     out = tools.run([tools.ffprobe(), "-v", "error", "-select_streams", "a:0", "-show_entries",
-                     "stream=start_time,duration:format=duration", "-of", "json", str(path)], "Looking at the sound").stdout
+                     "stream=start_time,duration", "-of", "json", str(path)], "Looking at the sound").stdout
     data = json.loads(out)
     if not data.get("streams"):
         raise RunnerError(f"There is no sound in {Path(path).name}.")
@@ -87,13 +87,33 @@ def length(path: Path) -> tuple[float, float]:
             return float(v)
         except (TypeError, ValueError):
             return 0.0
-    return number(s.get("duration")) or number(data.get("format", {}).get("duration")), number(s.get("start_time"))
+    seconds = number(s.get("duration"))
+    if not seconds:  # A longer video track can hide a short song in the container duration.
+        seconds = len(decode(path)) / RATE
+    return seconds, number(s.get("start_time"))
+
+
+def check_song(path: Path, seconds: Fraction, fps: Fraction, fit: bool) -> tuple[float, float]:
+    duration, start = length(path)
+    if abs(start) > float(1 / fps) / 2:
+        raise RunnerError(f"The sound in {path.name} begins at {start:.3f} s. It must start at zero.")
+    same_length(path.name, duration, seconds, fps, fit)
+    return duration, start
 
 
 def same_length(name: str, seconds: float, clip_seconds: Fraction, fps: Fraction, fit: bool) -> None:
     if abs(seconds - float(clip_seconds)) > float(1 / fps) and not fit:
         raise RunnerError(f"{name} is {seconds:.3f} s and the clip is {float(clip_seconds):.3f} s. They must be the same piece of "
                           "the song. Cut the same piece, or add --fit to leave out the rest or let it end in silence.")
+
+
+def decode(path: Path) -> np.ndarray:
+    import subprocess
+    done = subprocess.run([tools.ffmpeg(), "-v", "error", "-i", str(path), "-map", "0:a:0", "-ac", "1", "-ar", str(RATE),
+                           "-f", "f32le", "pipe:1"], capture_output=True)
+    if done.returncode or not done.stdout:
+        raise RunnerError(f"Could not read any sound from {Path(path).name}: {done.stderr.decode(errors='replace')[-400:]}")
+    return np.frombuffer(done.stdout, np.float32)
 
 
 def read_voice(path: Path, seconds: Fraction, fps: Fraction, fit: bool = False,
@@ -104,12 +124,7 @@ def read_voice(path: Path, seconds: Fraction, fps: Fraction, fit: bool = False,
     first picture, which matters when a clip begins in the middle of a note."""
     if not Path(path).is_file():
         raise RunnerError(f"No voice file here: {path}")
-    import subprocess
-    done = subprocess.run([tools.ffmpeg(), "-v", "error", "-i", str(path), "-map", "0:a:0", "-ac", "1", "-ar", str(RATE),
-                           "-f", "f32le", "pipe:1"], capture_output=True)
-    if done.returncode or not done.stdout:
-        raise RunnerError(f"Could not read any sound from {Path(path).name}: {done.stderr.decode(errors='replace')[-400:]}")
-    voice = np.frombuffer(done.stdout, np.float32)
+    voice = decode(path)
     if not np.isfinite(voice).all():
         raise RunnerError(f"{Path(path).name} has damaged sound in it.")
     if float(np.abs(voice).max()) < 1e-4:
