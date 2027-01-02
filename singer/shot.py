@@ -118,7 +118,8 @@ class Shot:
     def original(self) -> Path:
         """The clip with its sound, for watching beside a try."""
         audio = self.song or self.voice
-        out = self.folder / f"original - {video.digest(audio)[:16]}.mp4"
+        # Do not reuse previews made before default-track and gap handling.
+        out = self.folder / f"original - sync2 - {video.digest(audio)[:16]}.mp4"
         if not out.is_file():
             with tempfile.TemporaryDirectory(dir=self.folder) as scratch:
                 part = Path(scratch) / "original.mp4"

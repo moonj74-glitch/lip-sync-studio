@@ -16,6 +16,9 @@ from lipsync import tools
 from . import RunnerError
 
 RATE = 16000
+# Insert silence at packet gaps instead of moving later notes earlier. Ignore
+# ordinary rounding to millisecond timestamps; do not stretch the song.
+SYNC = "aresample=async=1:min_hard_comp=0.002:first_pts=0"
 STEPS = 50
 BEFORE, WINDOW = 4, 10
 
@@ -73,15 +76,26 @@ def fullness(voice: np.ndarray, frames: int, fps: Fraction, shift_ms: float = 0.
     return np.where(still, 0.0, np.where(beside, np.minimum(result, 0.65), result))      # a mouth takes a picture to shut
 
 
+def track(path: Path) -> dict:
+    """Use the default mix consistently for timing, voice and playback."""
+    import json
+    out = tools.run([tools.ffprobe(), "-v", "error", "-select_streams", "a", "-show_entries",
+                     "stream=index,start_time,duration:stream_disposition=default", "-of", "json", str(path)],
+                    "Looking at the sound").stdout
+    streams = json.loads(out).get("streams")
+    if not streams:
+        raise RunnerError(f"There is no sound in {Path(path).name}.")
+    defaults = [s for s in streams if s.get("disposition", {}).get("default")]
+    chosen = (defaults or streams)[0]
+    if len(streams) > 1 and len(defaults) != 1:
+        import warnings
+        warnings.warn(f"{path.name} has no unique default mix. Using stream {chosen['index']}.")
+    return chosen
+
+
 def length(path: Path) -> tuple[float, float]:
     """How long the sound is and at what time it starts inside its own file, in seconds."""
-    import json
-    out = tools.run([tools.ffprobe(), "-v", "error", "-select_streams", "a:0", "-show_entries",
-                     "stream=start_time,duration", "-of", "json", str(path)], "Looking at the sound").stdout
-    data = json.loads(out)
-    if not data.get("streams"):
-        raise RunnerError(f"There is no sound in {Path(path).name}.")
-    s = data["streams"][0]
+    s = track(path)
     def number(v):
         try:
             return float(v)
@@ -89,7 +103,7 @@ def length(path: Path) -> tuple[float, float]:
             return 0.0
     seconds = number(s.get("duration"))
     if not seconds:  # A longer video track can hide a short song in the container duration.
-        seconds = len(decode(path)) / RATE
+        seconds = len(decode(path, s["index"])) / RATE
     return seconds, number(s.get("start_time"))
 
 
@@ -107,9 +121,11 @@ def same_length(name: str, seconds: float, clip_seconds: Fraction, fps: Fraction
                           "the song. Cut the same piece, or add --fit to leave out the rest or let it end in silence.")
 
 
-def decode(path: Path) -> np.ndarray:
+def decode(path: Path, index: int | None = None) -> np.ndarray:
     import subprocess
-    done = subprocess.run([tools.ffmpeg(), "-v", "error", "-i", str(path), "-map", "0:a:0", "-ac", "1", "-ar", str(RATE),
+    if index is None:
+        index = track(path)["index"]
+    done = subprocess.run([tools.ffmpeg(), "-v", "error", "-i", str(path), "-map", f"0:{index}", "-af", SYNC, "-ac", "1", "-ar", str(RATE),
                            "-f", "f32le", "pipe:1"], capture_output=True)
     if done.returncode or not done.stdout:
         raise RunnerError(f"Could not read any sound from {Path(path).name}: {done.stderr.decode(errors='replace')[-400:]}")
@@ -124,13 +140,14 @@ def read_voice(path: Path, seconds: Fraction, fps: Fraction, fit: bool = False,
     first picture, which matters when a clip begins in the middle of a note."""
     if not Path(path).is_file():
         raise RunnerError(f"No voice file here: {path}")
-    voice = decode(path)
+    stream = track(path)
+    voice = decode(path, stream["index"])
     if not np.isfinite(voice).all():
         raise RunnerError(f"{Path(path).name} has damaged sound in it.")
     if float(np.abs(voice).max()) < 1e-4:
         raise RunnerError(f"{Path(path).name} is silent.")
     clip_length = round(seconds * RATE)
-    _, begins = length(path)
+    begins = float(stream.get("start_time", 0))
     if abs(begins) > float(1 / fps) / 2:
         raise RunnerError(f"The sound in {Path(path).name} begins {begins:.3f} s into its own file. Save it again as a plain "
                           "WAV that begins at 0.")

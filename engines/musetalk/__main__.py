@@ -8,7 +8,9 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import sys
+import tempfile
 import time
 import uuid
 from fractions import Fraction
@@ -86,8 +88,11 @@ def sheet(clip: video.Clip, boxes, masks, path: Path, count: int = 9) -> None:
 def check_master(clip: video.Clip, master: Path, boxes, masks) -> dict:
     """Reads the finished file back and compares every picture with the original."""
     outside, same, largest = 0, [], 0
-    pairs = zip(video.read_frames(clip), video.read_master(master, clip.width, clip.height, clip.frames), strict=True)
+    pairs = zip(video.read_frames(clip, clip.alpha),
+                video.read_master(master, clip.width, clip.height, clip.frames, clip.alpha), strict=True)
     for i, (old, new) in enumerate(pairs):
+        if clip.alpha and not np.array_equal(old[:, :, 3], new[:, :, 3]):
+            raise RunnerError(f"Transparency changed on picture {i}.")
         different = (old != new).any(axis=2)
         area = face.whole_mask(masks(i), boxes[i], clip.width, clip.height)
         outside += int((different & ~area).sum())
@@ -180,6 +185,7 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
     if not 0 <= lead_in <= 20:
         raise RunnerError("--lead-in must be between 0 and 20 seconds.")
     voice, heard_from = sound.read_voice(Path(voice_path), seconds, clip.fps, fit, lead_in)
+    voice_hash = video.digest(Path(voice_path))
     song_record = None
     if song is not None:
         if not Path(song).is_file():
@@ -256,15 +262,22 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
     from .model import Engine, from_side, to_side
     ours = engine is None
     engine = engine or Engine(Path(models), half=half)
-    heard = sound.windows(engine.hear(voice), clip.frames, clip.fps, shift_ms, lead_in)
-    more = {}
-    if strength != 1:
-        quiet = sound.windows(engine.hear(np.zeros(2 * sound.RATE, np.float32)), 48, Fraction(24))
-        more = {"silence": quiet[24:25], "strength": strength}
-
     put_back = face.Detail(detail)
 
-    with results as folder:
+    with results as folder, tempfile.TemporaryDirectory(dir=folder) as scratch:
+        mix = None
+        if song_record:
+            mix = Path(scratch) / Path(song).name
+            shutil.copyfile(song, mix)
+            if video.digest(mix) != song_record["sha256"]:
+                raise RunnerError("The song changed while being read. Choose the intended mix and try again.")
+        if clip.alpha:
+            log("The lossless master keeps transparency. The MP4 viewing copy is opaque.")
+        heard = sound.windows(engine.hear(voice), clip.frames, clip.fps, shift_ms, lead_in)
+        more = {}
+        if strength != 1:
+            quiet = sound.windows(engine.hear(np.zeros(2 * sound.RATE, np.float32)), 48, Fraction(24))
+            more = {"silence": quiet[24:25], "strength": strength}
         sheet(clip, boxes, masks, folder / SHEET)
         waiting: list[tuple[int, np.ndarray]] = []
         painted = np.memmap(folder / PAINTED, np.uint8, "w+", shape=(clip.frames, face.SIDE, face.SIDE, 3))
@@ -303,10 +316,11 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
                 full = envelope
                 wider_by = face.plan_opening(found, boxes, spots, full, open_more, float(clip.fps))
             writer = video.Writer(folder / MASTER, clip)
-            for i, picture in enumerate(video.read_frames(clip)):
+            for i, frame in enumerate(video.read_frames(clip, clip.alpha)):
                 if not masks.share[i]:
-                    writer.add(picture)
+                    writer.add(frame)
                     continue
+                picture = frame[:, :, :3]
                 x1, y1, x2, y2 = boxes[i]
                 new = from_side(np.array(painted[i]), x2 - x1, y2 - y1)
                 leave = None
@@ -317,7 +331,8 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
                 new = put_back(new, [face.crop(picture, boxes[i]), *(lent[k] for k, _ in shares[i])], [1.0, *(v for _, v in shares[i])], leave)
                 if teeth and (gap := face.find_opening(new, masks(i))):
                     new, shaded[i] = face.shade_lower_teeth(new, gap, teeth)
-                writer.add(face.blend(picture, new, boxes[i], masks(i)))
+                blended = face.blend(picture, new, boxes[i], masks(i))
+                writer.add(np.dstack((blended, frame[:, :, 3])) if clip.alpha else blended)
             writer.close()
         except BaseException:
             if writer:
@@ -329,14 +344,20 @@ def make(clip_path, voice_path, marks_path, out_dir, models, *, kind="jaw", shif
             (folder / PAINTED).unlink()
         log("Checking that nothing outside the mouth area changed...")
         checked = check_master(clip, folder / MASTER, boxes, masks)
-        video.viewing_copy(folder / MASTER, clip, Path(song) if song else None, folder / WATCH)
+        video.viewing_copy(folder / MASTER, clip, mix, folder / WATCH)
+        if mix:
+            try:
+                if video.digest(Path(song)) != song_record["sha256"]:
+                    log("The song changed during rendering. This preview uses the original mix.")
+            except OSError:
+                log("The song is no longer available. This preview uses the original mix.")
         record = {
             "made_with": f"engines.musetalk {VERSION}", "engine": engine.about(), "models_sha256": used,
             "clip": {"name": clip.path.name, "sha256": video.digest(clip.path), "pictures": clip.frames, "rate": str(clip.fps),
                      "seconds": round(float(seconds), 6), "size": [clip.width, clip.height], "colors": clip.matrix,
                      "colors_stated_in_file": clip.tagged, "first_picture_at": clip.first_time,
                      "most_uneven_picture_ms": round(clip.worst_time * 1000, 3)},
-            "voice": {"name": Path(voice_path).name, "sha256": video.digest(Path(voice_path)), **heard_from},
+            "voice": {"name": Path(voice_path).name, "sha256": voice_hash, **heard_from},
             "song": song_record, "marks": json.loads(marks_bytes),
             "marks_sha256": hashlib.sha256(marks_bytes).hexdigest(), "mouth_area": kind, "shift_ms": shift_ms, "strength": strength,
             "jaw_room": jaw_room, "detail": detail, "example_for_each_picture": [[[k, round(v, 3)] for k, v in some] for some in shares] if relaxed else "none named",
