@@ -24,6 +24,14 @@ def _ask(question: str) -> bool:
 
 
 def main(argv=None) -> int:
+    try:
+        return _main(argv)
+    except KeyboardInterrupt:
+        print("\nStopped. The video that was being made isn't finished; videos finished before are as they were.", file=sys.stderr)
+        return 130
+
+
+def _main(argv) -> int:
     p = argparse.ArgumentParser(prog="lipsync", description="Make a cartoon lip-sync MP4 from a shot folder.")
     p.add_argument("shot_folder", help="folder holding character.png, mouths\\, shot.json, the song and lyrics.txt "
                    "(with --all: a folder of shot folders)")

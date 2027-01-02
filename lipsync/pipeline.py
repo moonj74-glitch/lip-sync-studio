@@ -228,8 +228,20 @@ def make_shot(folder: str | Path, height: int | None = None, isolate: str | None
     if not shot.audio_out:
         log("Picture only (output \"audio\": false): lay it over the album audio in your editor.")
     token = receipt.tag(shot, made_from, shapes)
+
+    def same_files() -> None:
+        try:
+            now = inputs(shot)
+            changed = [name for name in made_from if now.get(name) != made_from[name]]
+        except OSError as exc:  # moved, deleted or locked
+            changed = [Path(exc.filename or "one of its files").name]
+        if changed:
+            raise ShotError(f"{', '.join(changed)} changed or went missing while the video was being made, so the video may not "
+                            f"match and isn't finished. It is kept as {shot.output.stem}.unfinished{shot.output.suffix} for a look. "
+                            "Put the files right, then make the shot again; the old results are kept in its 'previous' folder.")
+
     result = encode(maker, shapes, shot.fps, mix_cut if shot.audio_out else None, duration,
-                    shot.output, blinks, upscale, log=log, token=token)
+                    shot.output, blinks, upscale, log=log, token=token, before_naming=same_files)
     if result != shot.output or inputs(shot) != made_from:
         raise ValueError("wrong output or inputs changed while rendering")
     receipt.inspect(result, token, n_frames, shot.fps, shot.height, shot.audio_out)

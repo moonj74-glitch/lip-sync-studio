@@ -110,7 +110,7 @@ Lip Sync\
 
 Then run **run_shot.bat** and type the folder name, or drag the shot folder onto run_shot.bat. For a 1080p video use **run_shot_1080.bat** instead.
 
-The video lands in the shot's `output` folder. A `work` folder holds the in-between files. A video is called `..._lipsync_720p.unfinished.mp4` until every frame is in it, so one with the normal name is always complete. Two files in `work` are worth a look:
+The video lands in the shot's `output` folder. A `work` folder holds the in-between files. A video is called `..._lipsync_720p.unfinished.mp4` until every frame is in it and its source files are found unchanged, so one with the normal name is always complete. Two files in `work` are worth a look:
 - `work\checks.txt`: what the singing fixes did, and a list of the dips in the voice (likely M, B or P closures, or breaths) with their times and frame numbers.
 - `work\preview.html`: the preview page (see "Fixing the timing" below).
 

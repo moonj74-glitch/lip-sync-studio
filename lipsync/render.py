@@ -164,12 +164,13 @@ def _video_frames(path: Path) -> int:
 
 def encode(maker: FrameMaker, shapes: list[str], fps: float, audio_wav: Path | None, duration: float,
            output: Path, blinks: list[bool] | None = None, upscale_to: int | None = None,
-           log=print, *, token=None) -> Path:
+           log=print, *, token=None, before_naming=None) -> Path:
     """Pipe frames into FFmpeg and mux the shot's audio. Video and audio are both cut to `duration`.
 
     With audio_wav=None the MP4 has picture only (for laying over the untouched album audio in an editor).
     The video is written as "<name>.unfinished.mp4" and only gets its real name once FFmpeg has
-    finished and every frame is in it, so a file with the real name is always a whole video."""
+    finished and every frame is in it, so a file with the real name is always a whole video.
+    before_naming, if given, is called just before that; what it raises leaves the unfinished name."""
     L = maker.layout
     # Item 4(d) no-overwrite guard — Vibe Computer Code, 2026-12-18.
     if output.exists():
@@ -233,6 +234,8 @@ def encode(maker: FrameMaker, shapes: list[str], fps: float, audio_wav: Path | N
     if token:
         receipt.inspect(partial, token, total, fps, upscale_to or L.height, audio_wav is not None)
         expected = receipt.digest(partial)
+    if before_naming:
+        before_naming()
     _finish(partial, output)
     if token and receipt.digest(output) != expected:
         raise ValueError("output changed during finalization")

@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 import wave
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -72,6 +72,43 @@ class FinishedVideos(Shots):
         with mock.patch.object(render.FrameMaker, "frame", boom), self.assertRaises(MemoryError):
             self.make(d)
         self.assertEqual([p.name for p in (d / "output").glob("*") if "unfinished" not in p.name], [])
+
+    def while_drawing(self, d: Path, act):
+        """Make the shot; `act` happens once, when the first frame is drawn."""
+        real, todo = render.FrameMaker.frame, [act]
+
+        def frame(maker, *a, **k):
+            if todo:
+                todo.pop()()
+            return real(maker, *a, **k)
+        with mock.patch.object(render.FrameMaker, "frame", frame), redirect_stderr(io.StringIO()) as said, redirect_stdout(io.StringIO()):
+            code = main([str(d)])
+        return code, said.getvalue()
+
+    def test_a_file_that_changes_or_goes_while_drawing_leaves_no_finished_looking_video(self):
+        """Claude (claude-opus-5-6), 2027-01-02. Found by Vibe Computer Code in 6347061."""
+        for name, act in (("mouths/A.png", lambda p: p.write_bytes(p.read_bytes() + b"x")), ("song.wav", lambda p: p.rename(p.with_name("elsewhere.bin")))):
+            with self.subTest(name):
+                d = self.shot("shot " + name[:4])
+                code, said = self.while_drawing(d, lambda: act(d / name))
+                self.assertEqual(code, 2)
+                self.assertIn(Path(name).name, said)
+                self.assertIn("while the video was being made", said)
+                self.assertNotIn("Errno", said)
+                left = [p.name for p in (d / "output").iterdir()]
+                self.assertEqual(len(left), 1)
+                self.assertIn(".unfinished.", left[0])
+                self.assertIn(left[0], said)
+                self.assertFalse((d / "work" / "complete.json").exists())
+
+    def test_a_stop_is_told_in_words(self):
+        def stop():
+            raise KeyboardInterrupt
+        d = self.shot()
+        code, said = self.while_drawing(d, stop)
+        self.assertEqual(code, 130)
+        self.assertIn("Stopped.", said)
+        self.assertTrue(all(".unfinished." in p.name for p in (d / "output").iterdir()))
 
     def test_ffmpeg_killed_part_way(self):
         d = self.shot()
